@@ -116,9 +116,11 @@ class JarvisApp(ctk.CTk, DesktopSession):
         self.header = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=0)
         self.header.grid(row=0, column=0, sticky="ew", padx=28, pady=(15, 6))
         self.header.grid_columnconfigure((0, 2), weight=1, uniform="edge")
-        self._label(self.header, " Jarvis", 21, INK, True, image=icon("brand", size=26), compound="left").grid(
-            row=0, column=0, sticky="w",
-        )
+        brand = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
+        brand.grid(row=0, column=0, sticky="w")
+        self._label(brand, " Jarvis", 21, INK, True, image=icon("brand", size=26), compound="left").grid(row=0, column=0)
+        self.byline = self._label(brand, "by @tonnelbusiness", 11, MUTED, height=16)
+        self.byline.grid(row=0, column=1, sticky="s", padx=(8, 0), pady=(0, 3))
         self.navigation = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
         self.navigation.grid(row=0, column=1)
         self.nav_buttons, self._markers = {}, {}
@@ -433,6 +435,11 @@ class JarvisApp(ctk.CTk, DesktopSession):
         if self.inspecting:
             return
         width = round(physical_width / self.header._get_widget_scaling())
+        # В узком окне подпись у логотипа не помещается рядом с вкладками
+        if self.compact or width < 810:
+            self.byline.grid_remove()
+        else:
+            self.byline.grid()
         gutter = 14 if self.compact else max(30, (width-680)//2)
         if self._gutter == gutter:
             return

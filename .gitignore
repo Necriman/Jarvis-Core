@@ -1,4 +1,5 @@
 /.venv/
+/dist/
 /models/
 /debug_audio/
 __pycache__/

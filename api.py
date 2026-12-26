@@ -20,9 +20,8 @@ class Api:
         self.tts = tts
         self.listener = listener
         self.token = secrets.token_urlsafe(24)
-        TOKEN_FILE.write_text(self.token, encoding="utf-8")
 
-    def start(self) -> None:
+    def start(self) -> ThreadingHTTPServer:
         api = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -38,14 +37,24 @@ class Api:
                 self.wfile.write(body)
 
             def _auth(self) -> bool:
-                if self.headers.get("X-Jarvis-Token") != api.token:
+                token = self.headers.get("X-Jarvis-Token", "")
+                if (self.headers.get("Host") != f"127.0.0.1:{PORT}"
+                        or self.headers.get("Origin") is not None
+                        or not token.isascii() or not secrets.compare_digest(token, api.token)):
                     self._ok({"error": "forbidden"}, 403)
                     return False
                 return True
 
             def _body(self) -> dict:
-                n = int(self.headers.get("Content-Length") or 0)
-                return json.loads(self.rfile.read(n) or b"{}") if n else {}
+                if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                    raise ValueError()
+                n = int(self.headers["Content-Length"])
+                if not 0 <= n <= 65536 or self.headers.get_content_type() != "application/json":
+                    raise ValueError()
+                data = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(data, dict) or not isinstance(data.get("text", ""), str):
+                    raise ValueError()
+                return data
 
             def _state(self):
                 import tray
@@ -78,7 +87,10 @@ class Api:
             def do_POST(self):  # noqa: N802
                 if not self._auth():
                     return
-                data = self._body()
+                try:
+                    data = self._body()
+                except (ValueError, RecursionError, OSError):
+                    return self._ok({"error": "invalid request"}, 400)
                 if self.path == "/ask":
                     text = (data.get("text") or "").strip()
                     if not text:
@@ -114,5 +126,12 @@ class Api:
                     self._ok({"error": "not found"}, 404)
 
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        # Не затирать рабочий ключ, если порт занят другим экземпляром.
+        try:
+            TOKEN_FILE.write_text(self.token, encoding="utf-8")
+        except OSError:
+            server.server_close()
+            raise
         threading.Thread(target=server.serve_forever, name="api", daemon=True).start()
         log.info("API приложения запущен на 127.0.0.1:%s", PORT)
+        return server

@@ -10,7 +10,7 @@ import config
 log = logging.getLogger("jarvis.tray")
 
 STATES = {
-    "idle": ((70, 110, 160), "Джарвис: жду слово «Джарвис»"),
+    "idle": ((243, 245, 248), "Джарвис: жду слово «Джарвис»"),
     "listening": ((40, 200, 90), "Джарвис: слушаю"),
     "thinking": ((240, 160, 30), "Джарвис: выполняю"),
     "speaking": ((90, 140, 255), "Джарвис: говорю"),
@@ -53,19 +53,18 @@ def _toggle_orb(icon, item):
     _save_settings({"tray_orb":_show_orb})
 
 
-def _make_image(color):
-    from PIL import Image, ImageDraw, ImageFont
+def _make_image(color, size=64):
+    """Логотип из шапки окна: четыре полоски на тёмной плитке. Цвет полосок показывает состояние."""
+    from PIL import Image, ImageDraw
 
-    size = 64
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    k = 8  # рисуем крупнее и уменьшаем, чтобы края были гладкими
+    img = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.ellipse((2, 2, size - 2, size - 2), fill=color + (255,), outline=(255, 255, 255, 255), width=3)
-    try:
-        font = ImageFont.truetype("segoeuib.ttf", 40)
-    except OSError:
-        font = ImageFont.load_default()
-    d.text((size / 2, size / 2 + 1), "J", fill=(255, 255, 255, 255), font=font, anchor="mm")
-    return img
+    unit = size * k / 32
+    d.rounded_rectangle((0, 0, size * k - 1, size * k - 1), radius=7 * unit, fill=(10, 12, 15, 255))
+    for x, top, bottom in ((5, 12, 21), (11, 6, 27), (17, 3, 24), (23, 9, 18)):
+        d.rounded_rectangle((x * unit, top * unit, (x + 4) * unit - 1, bottom * unit - 1), radius=2 * unit, fill=color + (255,))
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def set_state(state: str) -> None:
@@ -94,7 +93,9 @@ def save_icon_file() -> None:
     """jarvis.ico — значок для окна приложения и ярлыка на рабочем столе."""
     path = config.BASE_DIR / "jarvis.ico"
     if not path.exists():
-        _make_image(STATES["idle"][0]).save(path, sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
+        sizes = (256, 128, 64, 48, 40, 32, 24, 20, 16)
+        images = [_make_image(STATES["idle"][0], size) for size in sizes]
+        images[0].save(path, sizes=[(size, size) for size in sizes], append_images=images[1:])
 
 
 def _open_log(icon, item):  # noqa: ARG001

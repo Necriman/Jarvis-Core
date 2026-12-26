@@ -19,7 +19,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 TOKEN_FILE = BASE / ".api_token"
 API = "http://127.0.0.1:18765"
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class _LocalOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalOnly())
 SERVICE_STATES = {"idle", "listening", "thinking", "speaking", "error"}
 START_TIMEOUT = 120
 REQUEST_TIMEOUT = 120

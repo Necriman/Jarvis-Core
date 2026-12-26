@@ -152,7 +152,7 @@ def _listen_for_command(stt, listener, tray) -> str | None:
         return None
     tray.set_state("thinking")
     listener.result = "accepted" if len(command.strip(" .,!?…")) >= 2 else "no_command"
-    log.info("Распознано за %.2f с: %r", time.monotonic() - t0, command)
+    log.info("Распознано за %.2f с", time.monotonic() - t0)
     return command if len(command.strip(" .,!?…")) >= 2 else None
 
 

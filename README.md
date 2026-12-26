@@ -8,12 +8,12 @@
 <h1 align="center">Скажите «Джарвис», и компьютер ответит</h1>
 
 <p align="center">
-  Русскоязычный помощник управляет окнами, запускает программы, помнит задачи и читает текст с экрана.<br>
+  Jarvis Core управляет окнами, запускает программы, помнит задачи и читает текст с экрана.<br>
   Облачных моделей нет. Ключи и аккаунт не нужны.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Necriman/Jarvis-Local/archive/refs/heads/main.zip"><img src="docs/download.png" width="300" alt="Скачать ZIP для Windows"></a>
+  <a href="https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.exe"><img src="docs/download.png" width="300" alt="Скачать установщик для Windows"></a>
 </p>
 
 <p align="center">
@@ -49,16 +49,30 @@
 
 ## Установка
 
-1. Установите [Python 3.12 x64](https://www.python.org/downloads/windows/) с опцией **Add Python to PATH**. Нужна 64-разрядная Windows на процессоре Intel или AMD.
-2. [Скачайте ZIP](https://github.com/Necriman/Jarvis-Local/archive/refs/heads/main.zip) и распакуйте его в отдельную папку, в которую разрешена запись. Не запускайте установку прямо из архива.
-3. Запустите один из двух файлов и дождитесь завершения загрузки:
+Нужна 64-разрядная Windows 10 или 11 на процессоре Intel или AMD. Права администратора не требуются.
 
-   | Файл | Что получите |
-   | --- | --- |
-   | **Install.cmd** | Голосовые команды |
-   | **Install-Qwen.cmd** | Голосовые команды, диалог и разбор изображения с локальной моделью |
+1. Скачайте [Jarvis-Setup.exe](https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.exe) и запустите его.
+2. Выберите папку. Python 3.12 установится сам, если его нет. Переключатель Qwen добавляет диалог, пилот и разбор изображения.
+3. Нажмите **Установить**, дождитесь конца и запустите Jarvis. Для проверки напишите «Который час?» в поле ввода.
 
-4. Откройте появившийся **Jarvis.exe**. В первый раз может потребоваться время на загрузку модели распознавания речи. Для проверки напишите «Который час?» в поле ввода.
+Установщик не подписан платным сертификатом, поэтому Windows может показать предупреждение SmartScreen. Сверьте файл с суммой `SHA256SUMS` на странице выпуска:
+
+```powershell
+Get-FileHash .\Jarvis-Setup.exe
+```
+
+Если установка прервалась, запустите её снова: скачанное не загружается второй раз. Чтобы обновить Jarvis, поставьте новую версию в ту же папку, задачи и настройки сохранятся. Удаление находится в «Параметры → Приложения → Jarvis Core».
+
+<details>
+<summary>Установка из исходников</summary>
+
+[Скачайте ZIP](https://github.com/Necriman/Jarvis-Core/archive/refs/heads/main.zip), распакуйте в отдельную папку и запустите **Install.cmd** или **Install-Qwen.cmd**. Если Python 3.12 x64 ещё не установлен:
+
+```powershell
+.\Install.cmd -InstallPython
+```
+
+</details>
 
 > [!NOTE]
 > Скачивание библиотек, голосов и моделей требует интернета и нескольких гигабайт места.
