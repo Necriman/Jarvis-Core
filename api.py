@@ -1,0 +1,118 @@
+"""Локальный API для окна приложения. Слушает только 127.0.0.1 и требует секретный токен из файла,
+чтобы веб-страницы в браузере не могли отдавать Джарвису команды."""
+import json
+import logging
+import secrets
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import config
+import events
+
+log = logging.getLogger("jarvis.api")
+PORT = 18765
+TOKEN_FILE = config.BASE_DIR / ".api_token"
+
+
+class Api:
+    def __init__(self, brain, tts, listener=None):
+        self.brain = brain
+        self.tts = tts
+        self.listener = listener
+        self.token = secrets.token_urlsafe(24)
+        TOKEN_FILE.write_text(self.token, encoding="utf-8")
+
+    def start(self) -> None:
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):  # не засоряем лог
+                pass
+
+            def _ok(self, data: dict, code: int = 200):
+                body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _auth(self) -> bool:
+                if self.headers.get("X-Jarvis-Token") != api.token:
+                    self._ok({"error": "forbidden"}, 403)
+                    return False
+                return True
+
+            def _body(self) -> dict:
+                n = int(self.headers.get("Content-Length") or 0)
+                return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+            def _state(self):
+                import tray
+
+                return "speaking" if api.tts.speaking and tray.current != "listening" else tray.current
+
+            def do_GET(self):  # noqa: N802
+                if not self._auth():
+                    return
+                if self.path.startswith("/level"):
+                    state = self._state()
+                    level = 0.0
+                    if state == "speaking":
+                        level = api.tts.level()
+                    elif state == "listening" and api.listener is not None:
+                        level = api.listener.level
+                    self._ok({"state": state, "level": round(level, 3)})
+                    return
+                if self.path.startswith("/state"):
+                    import tray
+                    last = int(self.path.split("since=")[-1]) if "since=" in self.path else 0
+                    self._ok({"state": self._state(), "events": events.since(last), "microphone": api.listener is not None,
+                              "input": api.listener.health() if api.listener is not None else None,
+                              "orb": tray.orb_status(),
+                              "pilot": api.brain.pilot.state(),
+                              "voice": api.tts.voice_id, "voices": api.tts.available_voices()})
+                else:
+                    self._ok({"error": "not found"}, 404)
+
+            def do_POST(self):  # noqa: N802
+                if not self._auth():
+                    return
+                data = self._body()
+                if self.path == "/ask":
+                    text = (data.get("text") or "").strip()
+                    if not text:
+                        return self._ok({"reply": ""})
+                    events.add("user", text, "app")
+                    reply = api.brain.ask("app", text)
+                    events.add("jarvis", reply, "app")
+                    if data.get("speak"):
+                        threading.Thread(target=api.tts.speak, args=(reply,), daemon=True).start()
+                    self._ok({"reply": reply})
+                elif self.path == "/pilot/stop":
+                    api.brain.pilot.stop()
+                    self._ok({"ok": True})
+                elif self.path == "/listen":
+                    if api.listener:
+                        api.listener.force_listen()
+                    self._ok({"ok": bool(api.listener)})
+                elif self.path == "/speaker":
+                    step = data.get("step")
+                    if type(step) is not int or step not in (-1, 0, 1, 2):
+                        return self._ok({"error": "Некорректный шаг записи."}, 400)
+                    if not api.listener or (step >= 0 and self._state() != "idle"):
+                        return self._ok({"error": "Дождитесь готовности микрофона."})
+                    self._ok(api.listener.enrollment.request(step, api.listener.record_sample))
+                elif self.path == "/voice":
+                    ok = api.tts.set_voice(data.get("voice", ""), save=True)
+                    self._ok({"ok": ok, "voice": api.tts.voice_id})
+                elif self.path == "/voice/test":
+                    voice = data.get("voice") or api.tts.voice_id
+                    threading.Thread(target=api.tts.preview, args=(voice,), daemon=True).start()
+                    self._ok({"ok": True})
+                else:
+                    self._ok({"error": "not found"}, 404)
+
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        threading.Thread(target=server.serve_forever, name="api", daemon=True).start()
+        log.info("API приложения запущен на 127.0.0.1:%s", PORT)

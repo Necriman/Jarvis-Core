@@ -1,0 +1,355 @@
+"""Точка входа: запускает голосового Джарвиса."""
+import ctypes
+import importlib
+import logging
+import os
+import subprocess
+import queue
+import re
+import sys
+import threading
+import time
+
+import config
+import daily
+import dictation
+import events
+import quick
+import speaker
+
+from logging.handlers import RotatingFileHandler
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)s %(levelname)s: %(message)s",
+    # лог не растёт бесконечно: 2 МБ, плюс две прошлые копии
+    handlers=[RotatingFileHandler(config.LOG_FILE, maxBytes=2_000_000, backupCount=2, encoding="utf-8")]
+    + ([logging.StreamHandler(sys.stdout)] if sys.stdout else []),
+)
+log = logging.getLogger("jarvis")
+for _name in ("httpx", "httpx2", "httpcore", "faster_whisper", "primp", "ddgs"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
+class _WakeStripper:
+    """Отрезает всё до имени включительно: «…хвост чужой речи, Джердис, открой ютуб» -> «открой ютуб».
+    Имя ищется нечётко: распознавание слышит «Джердис», «Джорвис», «Джервис», «Чарвис», «Jarvis»."""
+
+    @staticmethod
+    def sub(_repl: str, text: str) -> str:
+        for m in re.finditer(r"\w+", text):
+            if is_wake_token(m.group(0)):
+                return text[m.end():].lstrip(" ,.!?…—-:;")
+        return text
+
+
+WAKE_PREFIX = _WakeStripper()
+STOP_WORDS = ("стоп", "отбой", "отмена", "спасибо, всё", "ничего", "хватит", "закончи диалог",
+              "выключи режим диалога")
+DIALOG_START = re.compile(r"(?:(?:включи|запусти|начни) )?(?:режим диалога|диалог)|давай поговорим")
+
+
+_MUTEX = None
+
+
+def single_instance() -> bool:
+    global _MUTEX
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    _MUTEX = kernel32.CreateMutexW(None, False, "Local\\JarvisLocalAssistantMutex")
+    return ctypes.get_last_error() != 183  # 183 = ERROR_ALREADY_EXISTS, Джарвис уже запущен
+
+
+def is_wake_token(word: str) -> bool:
+    from difflib import SequenceMatcher
+
+    w = word.lower().replace("ё", "е")
+    if w in config.WAKE_WORDS or "jarvis" in w or "арвис" in w or "арвиз" in w:
+        return True
+    # «джердис» 0,71, «джорвис» 0,86, «чарвис» 0,77 — да; «сервис», «дарвин» 0,62 — нет
+    return 5 <= len(w) <= 10 and SequenceMatcher(None, w, "джарвис").ratio() >= 0.68
+
+
+def has_wake_word(text: str) -> bool:
+    return any(is_wake_token(word) for word in re.findall(r"\w+", text))
+
+
+def _strip_leading_wake(text: str) -> str:
+    while (word := re.match(r"\W*(\w+)", text)) and is_wake_token(word.group(1)):
+        text = text[word.end():].lstrip(" ,.!?…—-:;")
+    return text.strip()
+
+
+# Для этого нужен уверенно узнанный голос: выключить, удалить, отправить, подтвердить, передать управление пилоту.
+NEEDS_SURE_VOICE = re.compile(
+    r"\b(?:выключ\w*|отключ\w*|выруб\w*)\s+(?:\w+\s+)?(?:компьютер|комп|ноут|пк|систем)|перезагр|перезапус|удал|сотри|"
+    r"стер|очист|отправ|подтвержд|подтвержу|парол|оплат|купи|формат|пилот|спящ|усып|установ", re.I)
+
+
+def _name_first(text: str) -> bool:
+    word = re.match(r"\W*(\w+)", text)
+    return bool(word) and is_wake_token(word.group(1))
+
+
+def _listen_for_command(stt, listener, tray) -> str | None:
+    """Ждать «Джарвис …» и вернуть команду (или None — ложное срабатывание / тишина)."""
+    audio = listener.wait_for_wake()  # при слове «Джарвис» значок станет зелёным (listener.on_wake)
+    if listener.last_interrupted or not audio:
+        return None
+    verified = speaker.accepts(audio)
+    if listener.last_forced and not verified:
+        listener.result = "speaker_rejected"
+        tray.notice("Не узнал голос")
+        return None
+    t0 = time.monotonic()
+    # Короткого имени может не хватить для идентификации. До проверки команды
+    # разрешён лишь переход в режим прослушивания, без хранения чужого аудио.
+    text = stt.transcribe_command(audio, save_debug=verified)
+    text = re.sub(r"\b(?:джар|жар|джер)[ -]+вис\b", "джарвис", text, flags=re.I)
+    if listener.last_forced:  # нажали кнопку микрофона в приложении — имя говорить не нужно
+        command = _strip_leading_wake(text)
+    else:
+        if not has_wake_word(text) and verified:
+            # Короткое имя по отдельности иногда пропадает при быстром декодировании.
+            text = stt.transcribe_pcm(audio)
+        if not has_wake_word(text):
+            listener.result = "unconfirmed_name"
+            log.info("Не откликнулся: имя «Джарвис» не расслышано (распознал %d слов)", len(text.split()))
+            return None
+        command = _strip_leading_wake(WAKE_PREFIX.sub("", text))
+        named = _name_first(text)
+        if len(command.strip(" .,!?…")) < 2:
+            listener.result = "awaiting_command"
+            tray.set_state("listening")
+            name_audio = audio
+            audio = listener.record_after_wake(acknowledge=verified)
+            if not audio:
+                listener.result = "no_command"
+                return None
+            # После «Джарвис,» люди делают паузу 0,4–0,9 с, и фраза рвётся на два коротких куска. По одному куску
+            # голос узнаётся плохо (сходство 0,35–0,5), по всей фразе целиком — 0,5–0,66. Проверяем целиком.
+            audio, command_audio = name_audio + audio, audio
+            verified = speaker.accepts(audio)
+            if not verified and not (named and speaker.plausible(audio)):
+                listener.result = "speaker_rejected"
+                log.info("Не откликнулся: голос не совпал с профилем хозяина (команда после имени)")
+                tray.notice("Не узнал голос")
+                return None
+            tray.set_state("thinking")
+            t0 = time.monotonic()
+            command = _strip_leading_wake(stt.transcribe_command(command_audio, save_debug=verified))
+        if not verified and named and speaker.plausible(audio):
+            if NEEDS_SURE_VOICE.search(command) and not daily.KEEP_ON.fullmatch(quick.clean(command)):
+                listener.result = "speaker_rejected"
+                log.info("Не выполнил: для такой команды нужен уверенно узнанный голос")
+                tray.notice("Повторите ближе к микрофону")
+                return None
+            log.info("Голос похож на хозяина, имя расслышано ясно — выполняю обычную команду")
+            verified = True
+    if not verified:
+        listener.result = "speaker_rejected"
+        log.info("Не откликнулся: голос не совпал с профилем хозяина")
+        tray.notice("Не узнал голос")
+        return None
+    tray.set_state("thinking")
+    listener.result = "accepted" if len(command.strip(" .,!?…")) >= 2 else "no_command"
+    log.info("Распознано за %.2f с: %r", time.monotonic() - t0, command)
+    return command if len(command.strip(" .,!?…")) >= 2 else None
+
+
+ACK_AFTER_SEC = 1.25
+ACK_COMMAND = f"Принял, {config.USER_TITLE}."
+ACK_QUESTION = f"Секунду, {config.USER_TITLE}."
+QUESTION_START = re.compile(r"^\W*(какая|какой|какое|какие|сколько|что|как|почему|зачем|когда|где|кто|чей|есть ли)\b",
+                            re.IGNORECASE)
+
+
+def ask_with_ack(brain, tts, command: str, listener=None) -> tuple[str, bool]:
+    """Озвучивать готовые предложения, пока Ollama дописывает ответ."""
+    reply = "Не удалось выполнить команду."
+    sentences = queue.SimpleQueue()
+
+    def run():
+        nonlocal reply
+        started = time.monotonic()
+        try:
+            reply = brain.ask("voice", command, on_sentence=sentences.put) or "Ответ не получен."
+        except Exception:  # noqa: BLE001
+            log.exception("Сбой обработки голосовой команды")
+        finally:
+            sentences.put(None)
+            log.info("Команда обработана за %.2f с", time.monotonic() - started)
+
+    worker = threading.Thread(target=run, name="brain", daemon=True)
+    start = time.monotonic()
+    driving = listener is not None and brain.pilot.routing("voice", command)
+    if driving:
+        finished = threading.Event()
+        monitor = threading.Thread(target=listener.monitor_pilot, args=(finished, brain.pilot),
+                                   name="pilot-stop", daemon=True)
+        monitor.start()
+    worker.start()
+    streamed = False
+    try:
+        item = sentences.get(timeout=None if driving else ACK_AFTER_SEC)
+    except queue.Empty:
+        is_question = command.rstrip().endswith("?") or bool(QUESTION_START.match(command))
+        tts.speak(ACK_QUESTION if is_question else ACK_COMMAND)
+        item = sentences.get()
+    while item is not None:
+        if not streamed:
+            log.info("Первая фраза готова к озвучке за %.2f с", time.monotonic()-start)
+        streamed = True
+        tts.speak(item)
+        item = sentences.get()
+    worker.join()
+    if driving:
+        finished.set()
+        monitor.join()
+    return reply, streamed
+
+
+def voice_loop(brain, stt, tts, listener) -> None:
+    import tray
+
+    listener.flush()
+    pending = None  # команда, сказанная посреди диктовки
+    while True:
+        tray.set_state("idle")
+        if pending is None and dictation.REQUEST.is_set():  # попросили писать под диктовку
+            dictation.REQUEST.clear()
+            pending = dictation.run(listener, stt, tts, tray, config.USER_TITLE)
+            continue
+        if pending is not None:
+            command, pending = pending, None
+        else:
+            command = _listen_for_command(stt, listener, tray)
+            if not command:
+                continue
+
+        # Режим включается явно на одну беседу. Каждую реплику проверяет голосовой фильтр.
+        dialog_until = 0
+        while command:
+            clean = command.lower().strip(" .,!?")
+            if clean in STOP_WORDS:
+                brain.cancel("voice")
+                tray.set_state("speaking")
+                tts.speak(f"Хорошо, {config.USER_TITLE}.")
+                break
+            tray.set_state("thinking")
+            events.add("user", command, "voice")
+            if DIALOG_START.fullmatch(clean):
+                streamed = False
+                if config.SPEAKER_PROFILE.exists():
+                    dialog_until = time.monotonic() + 90
+                    reply = f"Слушаю, {config.USER_TITLE}. Можно без имени."
+                else:
+                    reply = "Сначала настройте фильтр в разделе «Мой голос»."
+            else:
+                reply, streamed = ask_with_ack(brain, tts, command, listener)
+            events.add("jarvis", reply, "voice")
+            if not streamed:
+                tray.set_state("speaking")
+                tts.speak(reply)
+            listener.flush()
+            if listener.barge_pending():
+                break  # перебили — новая команда уже записывается, её примет wait_for_wake
+            dialogue = (time.monotonic() < dialog_until or brain.pilot.active()) and config.SPEAKER_PROFILE.exists()
+            if dictation.REQUEST.is_set() or (not dialogue and not reply.rstrip().endswith("?")):
+                break
+            tray.set_state("listening")
+            audio = listener.record_followup(wait_sec=8, silence_sec=0.55 if dialogue else 1.0, max_sec=30 if dialogue else 120)
+            tray.set_state("thinking")
+            command = _strip_leading_wake(stt.transcribe_command(audio)) if audio else ""
+            log.info("Ответ пользователя: %r", command)
+        listener.flush()
+
+
+def _start_integrations(brain, tts) -> None:
+    """Всё, что работает само по себе. Не запустилось одно — остальное не страдает."""
+    say, write = tts.speak, None
+    for name, *args in (("timers", say, write), ("power", say, write)):
+        try:
+            importlib.import_module(name).start(*args)
+        except Exception as e:  # noqa: BLE001
+            log.error("Модуль %s не запустился: %s", name, e)
+
+
+def _until_ready(what: str, create, tray, pause: float = 30):
+    """Пробовать, пока не получится: при входе в Windows ещё может не быть сети или устройства."""
+    said = None
+    while True:
+        try:
+            return create()
+        except Exception as e:  # noqa: BLE001
+            if str(e) != said:
+                said = str(e)
+                log.error("%s: не запустилось (%s: %s), пробую каждые %.0f с", what, type(e).__name__, e, pause)
+            tray.set_state("error")
+            time.sleep(pause)
+
+
+PID_FILE = config.BASE_DIR / "jarvis.pid"
+
+
+def main() -> None:
+    if not single_instance():
+        log.info("Джарвис уже запущен")
+        return
+    PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # чтобы клики попадали точно на экранах с масштабом
+    except Exception:  # noqa: BLE001
+        pass
+    import tools
+    import tray
+    import offline
+    from api import Api
+    from brain import Brain
+    from speech import SpeechToText, TextToSpeech
+
+    tray.start()
+    tray.set_state("thinking")
+    brain = Brain()
+    tts = TextToSpeech(background=True)
+    tools.NOTIFY_VOICE = tts.speak
+
+    api = None
+    try:
+        api = Api(brain, tts)
+        api.start()
+    except Exception:  # noqa: BLE001
+        log.exception("API для приложения не запустился")
+
+    threading.Thread(target=_start_integrations, args=(brain, tts), name="integrations", daemon=True).start()
+
+    stt = _until_ready("Распознавание речи", SpeechToText, tray)
+    from listener import Listener
+
+    listener = _until_ready("Слово «Джарвис»", Listener, tray)
+    listener.on_wake = lambda: tray.set_state("listening")
+    listener.on_name_only = lambda: tts.speak("Слушаю.")
+    listener.on_outage = lambda lost: tray.set_state("error" if lost else "idle")
+    listener.is_muted = tts.is_busy
+    listener.interrupt = dictation.REQUEST.is_set
+    # Перебивание: «Джарвис» поверх ответа останавливает речь. Если Джарвис сам произносит своё имя,
+    # это эхо из колонок, а не хозяин.
+    listener.on_barge = tts.stop_for_barge
+    listener.on_barge_resume = tts.resume
+    listener.barge_allowed = lambda: not has_wake_word(tts.current_text)
+    if config.BARGE_IN:
+        listener.start_barge_watch()
+    tray.attach_orb(listener, tts)
+    if api is not None:
+        api.listener = listener
+    offline.warmup()
+
+    while True:
+        try:
+            voice_loop(brain, stt, tts, listener)
+        except Exception:  # noqa: BLE001
+            log.exception("Сбой голосового цикла, перезапускаю")
+            time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()
