@@ -71,6 +71,44 @@ internal sealed class Brand : Control
     }
 }
 
+// Подпись авторов: кольцо с инициалом, ник и роль.
+internal sealed class Founders : Control
+{
+    public Founders() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer,true); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Theme.Surface);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        float k = Height/38f;
+        Person(g,k,0,"T","@tonnelbusiness","Founder",Color.FromArgb(120,190,255),Color.FromArgb(58,92,235));
+        using (var line = new Pen(Theme.Border,1)) g.DrawLine(line,164*k,7*k,164*k,31*k);
+        Person(g,k,182*k,"I","@ibodullosafarovv","Co-founder",Color.FromArgb(190,160,255),Color.FromArgb(112,70,225));
+    }
+
+    static void Person(Graphics g, float k, float x, string letter, string name, string role, Color light, Color dark)
+    {
+        var ring = new RectangleF(x+1,4*k,30*k,30*k);
+        using (var brush = new LinearGradientBrush(ring,light,dark,55f)) g.FillEllipse(brush,ring);
+        ring.Inflate(-1.9f*k,-1.9f*k);
+        var inside = Color.FromArgb((10*72+dark.R*28)/100,(12*72+dark.G*28)/100,(15*72+dark.B*28)/100);
+        using (var brush = new SolidBrush(inside)) g.FillEllipse(brush,ring);
+        using (var big = new Font("Segoe UI Semibold",14.5f*k,GraphicsUnit.Pixel))
+        using (var medium = new Font("Segoe UI Semibold",12f*k,GraphicsUnit.Pixel))
+        using (var small = new Font("Segoe UI",10.5f*k,GraphicsUnit.Pixel))
+        using (var ink = new SolidBrush(Theme.Ink))
+        using (var muted = new SolidBrush(Theme.Muted))
+        using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            g.DrawString(letter,big,ink,ring,center);
+            g.DrawString(name,medium,ink,x+36*k,3*k);
+            g.DrawString(role,small,muted,x+36*k,18*k);
+        }
+    }
+}
+
 internal sealed class RoundButton : Button
 {
     readonly bool primary;

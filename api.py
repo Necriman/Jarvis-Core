@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config
 import events
+import mic
 
 log = logging.getLogger("jarvis.api")
 PORT = 18765
@@ -76,7 +77,7 @@ class Api:
                 if self.path.startswith("/state"):
                     import tray
                     last = int(self.path.split("since=")[-1]) if "since=" in self.path else 0
-                    self._ok({"state": self._state(), "events": events.since(last), "microphone": api.listener is not None,
+                    self._ok({"state": self._state(), "events": events.since(last), "microphone": api.listener is not None, "mic_off": mic.is_off(),
                               "input": api.listener.health() if api.listener is not None else None,
                               "orb": tray.orb_status(),
                               "pilot": api.brain.pilot.state(),
@@ -106,8 +107,13 @@ class Api:
                     self._ok({"ok": True})
                 elif self.path == "/listen":
                     if api.listener:
+                        if mic.is_off():  # нажали «говорить» — значит, микрофон нужен
+                            mic.switch(True)
                         api.listener.force_listen()
                     self._ok({"ok": bool(api.listener)})
+                elif self.path == "/mic":
+                    mic.switch(data.get("on") is True)
+                    self._ok({"ok": True, "mic_off": mic.is_off()})
                 elif self.path == "/speaker":
                     step = data.get("step")
                     if type(step) is not int or step not in (-1, 0, 1, 2):

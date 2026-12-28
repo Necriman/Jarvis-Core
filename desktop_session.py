@@ -27,7 +27,7 @@ class _LocalOnly(urllib.request.HTTPRedirectHandler):
 
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalOnly())
-SERVICE_STATES = {"idle", "listening", "thinking", "speaking", "error"}
+SERVICE_STATES = {"idle", "off", "listening", "thinking", "speaking", "error"}
 START_TIMEOUT = 120
 REQUEST_TIMEOUT = 120
 
@@ -122,6 +122,7 @@ class DesktopSession:
         self._session_ever_online = False
         self._session_failures = 0
         self._session_state = None
+        self._session_mic_off = False
         self._session_service_state = "offline"
         self._session_autostart = autostart
         self._session_process = None
@@ -174,6 +175,14 @@ class DesktopSession:
     def listen_command(self):
         if self._session_ready():
             self._session_request("/listen", {}, self._session_listen_done, timeout=5)
+
+    def switch_microphone(self, on):
+        if self._session_ready():
+            self._session_request("/mic", {"on": bool(on)}, self._session_mic_done, timeout=5)
+
+    def _session_mic_done(self, result):
+        if not result or not result.get("ok"):
+            self.on_notice("Не удалось переключить микрофон.")
 
     def preview_voice(self, voice_id):
         if voice_id and self._session_ready():
@@ -311,6 +320,9 @@ class DesktopSession:
                 if hasattr(self, "_render_status"):
                     self._render_status()
             self._session_set_microphone(bool(state.get("microphone", True)))
+            if state.get("mic_off", False) != self._session_mic_off:
+                self._session_mic_off = not self._session_mic_off
+                self.on_mic_off(self._session_mic_off)
             if token != self._session_token:
                 if self._session_token is not None:
                     self._session_set_dictation(False)
@@ -377,7 +389,7 @@ class DesktopSession:
             mode = self._session_service_state
             if mode not in SERVICE_STATES:
                 mode = "idle"
-            if self._session_requests and mode in {"idle", "error"}:
+            if self._session_requests and mode in {"idle", "off", "error"}:
                 mode = "thinking"
         elif self._session_autostart or self._session_started is not None:
             mode = "starting"

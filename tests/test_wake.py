@@ -31,6 +31,7 @@ class WakeTests(unittest.TestCase):
         self.receive = main._listen_for_command
         self.tray = Mock()
         self.stt = Mock()
+        self.stt.transcribe_with_name.return_value = ""
         self.mic = Mock(last_interrupted=False, last_forced=False)
         self.mic.wait_for_wake.return_value = b"name"
         self.mic.record_after_wake.return_value = b"request"
@@ -89,20 +90,80 @@ class WakeTests(unittest.TestCase):
             self.stt.transcribe_command.side_effect = ["Джарвис", "сверни все окна"]
             self.assertEqual(self.call(), "сверни все окна")
 
-    def test_hint_does_not_eat_phrase_beginning(self):
+    def test_name_inside_someone_elses_speech(self):
+        import wake
+
+        for text, want in (("Джарвис, открой ютуб", "открой ютуб"), ("Эй, Джарвис, который час?", "который час?"),
+                           ("хвост чужой речи. Джарвис, открой ютуб", "открой ютуб"), ("Jarvis.", ""),
+                           ("Закрой телеграм. Джарвис!", "Закрой телеграм"), ("Открой ютуб, Джарвис", "Открой ютуб"),
+                           ("Jarvis, open YouTube", "open YouTube"), ("Джарвис, telegramni och", "telegramni och"),
+                           ("Говорят, вообще не похоже слово на Джарвис, и он всё равно понимает и вызывается.", None),
+                           ("вот на Джарвис на телефоне", None), ("the profile of the Jarvis similar with the Windows one", None),
+                           ("Русский Джарвис", None), ("Парвиз, открой дверь", None), ("опять же без лишних вещей", None)):
+            self.assertEqual(wake.find_command(text), want, text)
+
+    def test_second_try_trusts_only_name_or_clear_command(self):
+        for heard, again, voice, want in (
+                ("I'm trying this. Open YouTube.", "Jarvis, open YouTube", True, "open YouTube"),
+                ("I'm trying this. Open YouTube.", "Jarvis, open YouTube", False, None),
+                ("Русский интервью.", "Русский Джарвис", True, None),
+                ("Интервью двух актёров", "Джарвис двух актёров", True, None),
+                ("Ярис.", "Джарвис", True, "сверни все окна")):  # одно имя: дальше ждём команду
+            self.stt.transcribe_command.side_effect = [heard, "сверни все окна"]
+            self.stt.transcribe_with_name.return_value = again
+            with patch.object(speaker, "accepts", return_value=voice), patch.object(speaker, "plausible", return_value=False):
+                self.assertEqual(self.call(), want, heard)
+
+    def test_language_of_phrase(self):
+        import languages
         import speech
 
-        stt = speech.SpeechToText.__new__(speech.SpeechToText)
-        stt._lock, stt.quick_model = threading.Lock(), None
-        for hinted, plain, want in (("настройки", "Джарвис, открой настройки", "Джарвис, открой настройки"),
-                                    ("настройки", "открой настройки", "открой настройки"),
-                                    ("открой YouTube", "от Кро YouTube", "открой YouTube"),
-                                    ("Джарвис, пауза", None, "Джарвис, пауза")):
-            def decode(_model, _audio, hint=True, hinted=hinted, plain=plain):
-                self.assertTrue(hint or plain is not None)
-                return hinted if hint else plain
-            with patch.object(stt, "_decode_command", decode):
-                self.assertEqual(stt.transcribe_command(b"\1\0" * 1600, save_debug=False), want)
+        info = Mock(language="tr", all_language_probs=[("tr", .8), ("az", .1), ("ru", .01)])
+        model = Mock()
+        model.transcribe.side_effect = lambda audio, language, **_: ([Mock(text=f" {language} ")], info)
+        with patch.object(languages, "UZ_MODEL", Path(__file__).parent):
+            self.assertEqual(speech.SpeechToText._decode_command(model, np.zeros(16000, "f"), None), ("ru", "uz"))
+            for probs, want in (({"ru": .97}, "ru"), ({"en": .96, "ru": .01}, "en"), ({"bg": .93, "ru": .03}, "ru"),
+                                ({"hi": .67, "en": .03}, "ru"), ({"fa": .7, "tr": .1}, "uz"), ({"ru": .38, "en": .6}, "ru")):
+                self.assertEqual(languages.pick(probs), want, probs)
+        with patch.object(languages, "UZ_MODEL", Path("нет такой папки")):
+            self.assertEqual(languages.pick({"tr": .95}), "ru")
+
+    def test_simple_foreign_commands(self):
+        import languages
+
+        for text, want in (("Open YouTube.", "открой youtube"), ("set a timer for twenty five minutes", "таймер на 25 минут"),
+                           ("Turn the volume down.", "тише"), ("Could you please close Telegram?", "закрой телеграм"),
+                           ("stop listening", "выключи микрофон"), ("telegramni och", "открой телеграм"),
+                           ("besh daqiqaga taymer qoy", "таймер на 5 минут"), ("ovozini balandlatib", "громче"),
+                           ("soat necha bo'ldi", "который час"), ("mikrofonni o'chir", "выключи микрофон")):
+            self.assertEqual(languages.to_russian(text), want, text)
+        for text in ("What is the capital of Uzbekistan?", "bugun ob havo qanday", "открой ютуб"):
+            self.assertEqual(languages.to_russian(text), text)
+
+    def test_microphone_switch(self):
+        import mic as switch
+
+        mic = listener.Listener.__new__(listener.Listener)
+        mic._ring, mic._q, mic._stream = collections.deque([b"old"]), queue.Queue(), Mock()
+        stream = mic._stream
+        mic._open_input = Mock(side_effect=lambda: mic._q.put(b"pcm"))
+        self.addCleanup(setattr, switch, "_off", False)
+        with patch("speech._save_settings") as saved, patch.object(switch, "on_change", None):
+            switch.attach(mic)
+            self.assertIn("выключен", switch.switch(False))
+            saved.assert_called_with({"mic_off": True})
+            got = []
+            reader = threading.Thread(target=lambda: got.append(mic._next()), daemon=True)
+            reader.start()
+            time.sleep(.25)
+            stream.close.assert_called_once()  # вход Windows закрыт, а не просто пропускается
+            self.assertEqual((got, len(mic._ring)), ([], 0))
+            switch.switch(True)
+            reader.join(3)
+            self.assertEqual(got, [b"pcm"])
+            self.assertIn("5 минут", switch.switch(False, 300))
+            switch.switch(True)
 
     def test_fast_followup_is_not_interrupted(self):
         mic = listener.Listener.__new__(listener.Listener)

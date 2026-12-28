@@ -9,6 +9,7 @@ import numpy as np
 
 import common
 import config
+import languages
 
 log = logging.getLogger("jarvis.speech")
 
@@ -33,9 +34,6 @@ def _add_cuda_dlls() -> bool:
 HAS_CUDA_LIBS = _add_cuda_dlls()
 
 
-_NAME = re.compile(r"[ауеёои]рви[сз]|jarvis", re.I)
-
-
 # Подписи из субтитров, на которых Whisper учился: он «слышит» их в тишине, музыке и шуме
 _SUBTITLES = re.compile(r"продолжение следует|(?:редактор )?субтитр\w*(?: .*)?|корректор .*|спасибо за просмотр|"
                         r"подпи(?:сывайтесь|шитесь) на (?:мой |наш )?канал|аплодисменты|смех|\w+ая музыка")
@@ -45,12 +43,6 @@ def is_hallucination(text: str) -> bool:
     """Вся фраза — подпись вроде «Субтитры сделал…» или «ДИНАМИЧНАЯ МУЗЫКА», а не слова человека."""
     plain = re.sub(r"[^\w\s]", "", text.lower().replace("ё", "е")).strip()
     return bool(_SUBTITLES.fullmatch(plain)) or text.isupper() and bool(re.search(r"[А-ЯЁ]{6}", text))
-
-
-def _lost_beginning(short: str, full: str) -> bool:
-    """full — та же фраза, но с началом, которого в short нет."""
-    a, b = (re.sub(r"\W+", " ", s.lower()).strip() for s in (short, full))
-    return bool(a) and len(b) > len(a) and b.endswith(a)
 
 
 class SpeechToText:
@@ -132,17 +124,40 @@ class SpeechToText:
             audio *= min(30.0, 0.5 / peak)
         return audio
 
-    # Без подсказки «открой» слышалось как «от Кро», «открою», «открыв». Глаголов вроде «выключи» здесь нет
-    # намеренно: при сильном гуле Whisper подставлял их сам, а неверное действие хуже пропущенного.
-    COMMAND_WORDS = "Джарвис, открой"
+    @staticmethod
+    def _decode_command(model, audio: np.ndarray, language: str | None = "ru", hint: str | None = None) -> tuple[str, str]:
+        """(текст, язык). language=None — определить самому.
 
-    @classmethod
-    def _decode_command(cls, model, audio: np.ndarray, hint: bool = True) -> str:
+        Подсказывать Whisper слово «Джарвис» нельзя: в чужой речи он начинает слышать его сам
+        («русский интервью» → «Русский Джарвис»), и помощник откликается на видео."""
         on_gpu = getattr(getattr(model, "model", None), "device", "cpu") == "cuda"
-        segments, _ = model.transcribe(audio, language="ru", beam_size=5 if on_gpu else 1, vad_filter=False,
-                                       condition_on_previous_text=False, temperature=0.0,
-                                       without_timestamps=True, hotwords=cls.COMMAND_WORDS if hint else None)
-        return " ".join(segment.text.strip() for segment in segments).strip()
+
+        def run(code):
+            return model.transcribe(audio, language=code, beam_size=5 if on_gpu else 1, vad_filter=False,
+                                    condition_on_previous_text=False, temperature=0.0, without_timestamps=True,
+                                    hotwords=hint)
+        segments, info = run(language)
+        if language is None:
+            language = languages.pick(dict(info.all_language_probs or ()))
+            spoken = "ru" if language == "uz" else language  # узбекскую фразу дальше разберёт своя модель
+            if spoken != info.language:
+                segments, _ = run(spoken)
+        return " ".join(segment.text.strip() for segment in segments).strip(), language
+
+    def transcribe_with_name(self, pcm16: bytes) -> str:
+        """Вторая попытка для речи с акцентом («Jarvis» слышится как «I'm trying this»), уже с подсказкой имени.
+        Подсказка может и выдумать имя, поэтому верить можно только короткому имени или понятной команде."""
+        audio = self._normalize_pcm(pcm16)
+        with self._lock:
+            text, _ = self._decode_command(self.quick_model, audio, None, hint="Джарвис, Jarvis")
+        return correct_vocabulary(text)
+
+    def hears_name(self, pcm16: bytes) -> bool:
+        """Есть ли имя в коротком отрывке — чтобы не зажигать индикатор на чужую речь."""
+        from wake import has_wake_word
+
+        with self._lock:
+            return has_wake_word(self._decode_command(self.quick_model, self._normalize_pcm(pcm16))[0])
 
     def transcribe_command(self, pcm16: bytes, *, save_debug=True) -> str:
         """Расшифровка одной фразы с микрофона после отсечения тишины Listener."""
@@ -150,20 +165,31 @@ class SpeechToText:
             return ""
         audio = self._normalize_pcm(pcm16)
         with self._lock:
-            text = self._decode_command(self.quick_model, audio)
-            if not _NAME.search(text):
-                # Подсказку Whisper считает уже сказанным и порой пропускает эти же слова в начале записи:
-                # «Джарвис, открой настройки» -> «настройки». Тогда верна расшифровка без подсказки.
-                plain = self._decode_command(self.quick_model, audio, hint=False)
-                if _NAME.search(plain) or _lost_beginning(text, plain):
-                    text = plain
-        text = correct_vocabulary(text)
+            text, language = self._decode_command(self.quick_model, audio, None)
+        if language == "uz":
+            text = self._uzbek_command(audio, text)
+        text = correct_vocabulary(re.sub(r"\bот ?кро?\b", "открой", text, flags=re.I))
         if save_debug and config.DEBUG_AUDIO:
             _save_debug(pcm16, text, "command")
         if is_hallucination(text):
             log.info("Не речь, а подпись из субтитров: %r", text)
             return ""
         return text
+
+    @staticmethod
+    def _uzbek_command(audio: np.ndarray, russian: str) -> str:
+        """russian — что расслышал Whisper: по нему видно, назвали ли имя, и не была ли это всё-таки русская команда."""
+        import quick
+        import wake
+
+        command = wake.find_command(russian)
+        if quick.COMMAND.match(quick.clean(command or russian)):
+            return russian
+        said = languages.uzbek((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        if command is None and wake.has_wake_word(russian):
+            return russian  # имя прозвучало посреди чужой фразы
+        rest = languages.without_uzbek_name(said)
+        return f"Джарвис, {rest}" if command is not None or rest != said else said
 
     def transcribe_pcm(self, pcm16: bytes, dictation: bool = False, context: str = "") -> str:
         text = self._run(self._normalize_pcm(pcm16), dictation=dictation, context=context)

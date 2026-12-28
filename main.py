@@ -14,8 +14,11 @@ import config
 import daily
 import dictation
 import events
+import mic
 import quick
 import speaker
+import wake
+from wake import has_wake_word, is_wake_token
 
 from logging.handlers import RotatingFileHandler
 
@@ -59,20 +62,6 @@ def single_instance() -> bool:
     return ctypes.get_last_error() != 183  # 183 = ERROR_ALREADY_EXISTS, Джарвис уже запущен
 
 
-def is_wake_token(word: str) -> bool:
-    from difflib import SequenceMatcher
-
-    w = word.lower().replace("ё", "е")
-    if w in config.WAKE_WORDS or "jarvis" in w or "арвис" in w or "арвиз" in w:
-        return True
-    # «джердис» 0,71, «джорвис» 0,86, «чарвис» 0,77 — да; «сервис», «дарвин» 0,62 — нет
-    return 5 <= len(w) <= 10 and SequenceMatcher(None, w, "джарвис").ratio() >= 0.68
-
-
-def has_wake_word(text: str) -> bool:
-    return any(is_wake_token(word) for word in re.findall(r"\w+", text))
-
-
 def _strip_leading_wake(text: str) -> str:
     while (word := re.match(r"\W*(\w+)", text)) and is_wake_token(word.group(1)):
         text = text[word.end():].lstrip(" ,.!?…—-:;")
@@ -83,11 +72,6 @@ def _strip_leading_wake(text: str) -> str:
 NEEDS_SURE_VOICE = re.compile(
     r"\b(?:выключ\w*|отключ\w*|выруб\w*)\s+(?:\w+\s+)?(?:компьютер|комп|ноут|пк|систем)|перезагр|перезапус|удал|сотри|"
     r"стер|очист|отправ|подтвержд|подтвержу|парол|оплат|купи|формат|пилот|спящ|усып|установ", re.I)
-
-
-def _name_first(text: str) -> bool:
-    word = re.match(r"\W*(\w+)", text)
-    return bool(word) and is_wake_token(word.group(1))
 
 
 def _listen_for_command(stt, listener, tray) -> str | None:
@@ -108,15 +92,21 @@ def _listen_for_command(stt, listener, tray) -> str | None:
     if listener.last_forced:  # нажали кнопку микрофона в приложении — имя говорить не нужно
         command = _strip_leading_wake(text)
     else:
-        if not has_wake_word(text) and verified:
-            # Короткое имя по отдельности иногда пропадает при быстром декодировании.
-            text = stt.transcribe_pcm(audio)
+        if not has_wake_word(text):
+            again = stt.transcribe_with_name(audio)
+            if wake.only_name(again, text) or verified and wake.named_command(again):
+                text = again
         if not has_wake_word(text):
             listener.result = "unconfirmed_name"
             log.info("Не откликнулся: имя «Джарвис» не расслышано (распознал %d слов)", len(text.split()))
             return None
-        command = _strip_leading_wake(WAKE_PREFIX.sub("", text))
-        named = _name_first(text)
+        command = wake.find_command(text)
+        if command is None:
+            listener.result = "unconfirmed_name"
+            log.info("Не откликнулся: имя прозвучало посреди чужой фразы (распознал %d слов)", len(text.split()))
+            return None
+        command = _strip_leading_wake(command)
+        named = wake.clearly_first(text)
         if len(command.strip(" .,!?…")) < 2:
             listener.result = "awaiting_command"
             tray.set_state("listening")
@@ -206,6 +196,18 @@ def ask_with_ack(brain, tts, command: str, listener=None) -> tuple[str, bool]:
         finished.set()
         monitor.join()
     return reply, streamed
+
+
+def _show_listening(stt, listener, tray) -> None:
+    """Зажечь «слушаю», только если в звуке и правда есть имя: быстрый детектор путает его с похожими словами."""
+    if listener.last_forced:
+        tray.set_state("listening")
+        return
+
+    def check(audio):
+        if stt.hears_name(audio) and listener.hearing and tray.current == "idle":
+            tray.set_state("listening")
+    threading.Thread(target=check, args=(listener.wake_head,), name="wake-check", daemon=True).start()
 
 
 def voice_loop(brain, stt, tts, listener) -> None:
@@ -305,8 +307,9 @@ def main() -> None:
     import offline
     from api import Api
     from brain import Brain
-    from speech import SpeechToText, TextToSpeech
+    from speech import SpeechToText, TextToSpeech, _load_settings as speech_settings
 
+    mic.restore(speech_settings().get("mic_off"))
     tray.start()
     tray.set_state("thinking")
     brain = Brain()
@@ -326,7 +329,9 @@ def main() -> None:
     from listener import Listener
 
     listener = _until_ready("Слово «Джарвис»", Listener, tray)
-    listener.on_wake = lambda: tray.set_state("listening")
+    listener.on_wake = lambda: _show_listening(stt, listener, tray)
+    mic.attach(listener)
+    mic.on_change = tray.refresh
     listener.on_name_only = lambda: tts.speak("Слушаю.")
     listener.on_outage = lambda lost: tray.set_state("error" if lost else "idle")
     listener.is_muted = tts.is_busy

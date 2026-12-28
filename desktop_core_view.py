@@ -13,7 +13,7 @@ from PIL import Image, ImageChops, ImageColor, ImageFilter, ImageTk
 from desktop_theme import ACCENT, ERROR, MUTED, SURFACE
 
 MODE_ACCENTS = {
-    "offline": MUTED, "starting": MUTED, "idle": ACCENT, "listening": "#B8E5FF",
+    "offline": MUTED, "starting": MUTED, "idle": ACCENT, "off": MUTED, "listening": "#B8E5FF",
     "thinking": "#BAD5FF", "speaking": ACCENT, "error": ERROR,
 }
 SPEED = {"starting": 0.55, "listening": 0.68, "thinking": 1.15, "speaking": 0.56}
@@ -335,7 +335,7 @@ class CoreView(tk.Canvas):
         factor = min(1., (1280 if self.inspecting or self.adjusted else 512)/max(width, height))
         frame = _render(max(1, round(width*factor)), max(1, round(height*factor)),
                         diameter*factor, self._phase, level, self._rotation, self._pan)
-        if self._mode in ("offline", "error") and not self.inspecting:
+        if self._mode in ("offline", "off", "error") and not self.inspecting:
             frame = Image.blend(Image.new("RGB", frame.size, SURFACE), frame, .44)
         if frame.size != (width, height):
             frame = frame.resize((width, height), Image.Resampling.BILINEAR)

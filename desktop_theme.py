@@ -44,10 +44,13 @@ def icon(name, color=INK, size=20):
         case "brand":
             for x, y, end in ((3, 9, 16), (9, 4, 21), (15, 1, 18), (21, 6, 13)):
                 draw.rounded_rectangle(points((x-1.8, y, x+1.8, end)), radius=11, fill=color)
-        case "mic":
+        case "mic" | "mic-off":
             box(8.4, 2, 15.6, 14.5, radius=4)
             draw.arc(points((4.1, 3.3, 19.9, 18.6)), 0, 180, fill=color, width=stroke)
             line(12, 18, 12, 21.5)
+            if name == "mic-off":
+                draw.line(points((4.6, 1.2, 22.4, 19)), fill=(0, 0, 0, 0), width=stroke+4)
+                line(3, 2.5, 21, 20.5)
         case "send":
             line(5, 11, 12, 4, 19, 11)
             line(12, 4, 12, 20)

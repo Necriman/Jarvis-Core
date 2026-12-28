@@ -11,6 +11,8 @@ from urllib.parse import urlencode
 
 import common
 import config
+import languages
+import mic
 import timers
 import tools
 import when
@@ -223,6 +225,10 @@ RULES = [(re.compile(pattern), plan) for pattern, plan in (
     (r"(?:выключи|отключи|убери|заглуши) звук|без звука", lambda m: ((lambda: tools.mute(True)), None)),
     (r"(?:включи|верни) звук", lambda m: ((lambda: tools.mute(False)), None)),
     (r"как(?:ая|ой) (?:сейчас |у меня )?(?:громкость|звук)(?: сейчас)?", lambda m: ((lambda: tools.volume_text()), None)),
+    # микрофон
+    (r"(?:выключи|отключи|заглуши|убери) (?:свой )?микрофон(?: на (.+))?|(?:не|перестань|хватит) (?:меня )?слуша(?:й|ть)(?: меня)?(?: (.+))?",
+     lambda m: ((lambda: mic.switch(False, when.duration(m[1] or m[2] or ""))), None)),
+    (r"(?:включи|верни) (?:свой )?микрофон|слушай (?:меня )?снова", lambda m: ((lambda: mic.switch(True)), None)),
     # окна и экран
     (r"сверни (?:все|окна)(?: открытые)?(?: окна| приложения| программы| вкладки)?|(?:покажи|открой) рабочий стол",
      lambda m: _tool("system_action", "Свернул все окна.", action="minimize_all")),
