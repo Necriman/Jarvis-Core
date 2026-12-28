@@ -19,32 +19,19 @@ public extension Color {
     }
 }
 
-/// Значок Jarvis: тот же рисунок, что в desktop/make_icon.py.
+/// Значок Jarvis: белые полоски на чёрном, как в desktop/make_icon.py.
 public struct BrandMark: View {
     private let size: CGFloat
     public init(size: CGFloat = 30) { self.size = size }
 
     public var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size*0.27)
-                .fill(LinearGradient(colors: [Color(hex: 0x7EBEFF), Color(hex: 0x704EEB)], startPoint: .top, endPoint: .bottom))
-            RoundedRectangle(cornerRadius: size*0.25)
-                .fill(LinearGradient(colors: [Color(hex: 0x1E2C58), Color(hex: 0x0D0E20)], startPoint: .top, endPoint: .bottom))
-                .overlay {
-                    RadialGradient(colors: [Color(hex: 0x4682FF).opacity(0.55), .clear], center: .center, startRadius: 0, endRadius: size*0.5)
-                        .clipShape(RoundedRectangle(cornerRadius: size*0.25))
-                }
-                .padding(max(1, size/42))
-            Canvas { canvas, area in
-                let k = area.width / 24
-                for (x, top, bottom) in [(1.2, 9.0, 16.0), (7.2, 4, 21), (13.2, 1, 18), (19.2, 6, 13)] {
-                    let bar = CGRect(x: x*k, y: top*k, width: 3.6*k, height: (bottom - top)*k)
-                    canvas.fill(Path(roundedRect: bar, cornerRadius: 1.8*k),
-                                with: .linearGradient(Gradient(colors: [.white, Color(hex: 0xBCD6FF)]),
-                                                      startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: area.height)))
-                }
+        Canvas { canvas, area in
+            let side = area.width
+            canvas.fill(Path(roundedRect: CGRect(origin: .zero, size: area), cornerRadius: side*0.215), with: .color(.surface))
+            for (index, bar) in [(0.375, 0.655), (0.187, 0.843), (0.093, 0.75), (0.28, 0.5625)].enumerated() {
+                let place = CGRect(x: side*(0.15625 + 0.1875*Double(index)), y: side*bar.0, width: side*0.125, height: side*(bar.1 - bar.0))
+                canvas.fill(Path(roundedRect: place, cornerRadius: side*0.0625), with: .color(.ink))
             }
-            .frame(width: size*0.68, height: size*0.68)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
