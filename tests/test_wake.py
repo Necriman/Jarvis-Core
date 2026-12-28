@@ -6,6 +6,7 @@ import queue
 import tempfile
 import threading
 import time
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -211,6 +212,7 @@ class WakeTests(unittest.TestCase):
         orb.enabled = False
         self.assertEqual(orb.mode(time.monotonic())[0],"")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows desktop integration")
     def test_transparent_layer_and_motion_setting(self):
         for dpi in (1, 1.25, 2):
             a = tray_orb.render("listening",.2,.9,dpi,motion=False)

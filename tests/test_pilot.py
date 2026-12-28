@@ -1,6 +1,7 @@
 """Проверка Пилота без сети, системного ввода, микрофона и реальных снимков."""
 import json
 import threading
+import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -167,6 +168,7 @@ class PilotTests(unittest.TestCase):
         self.plan.return_value = Step("done","Готово")
         self.assertIn("не выполнял", self.say("Пилот, сделай что-нибудь"))
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows desktop integration")
     def test_overlay_blocks_physical_click(self):
         import pilot_windows as native
         pc = native.Windows()
@@ -186,6 +188,7 @@ class PilotTests(unittest.TestCase):
             send.assert_not_called()
             point.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows desktop integration")
     def test_unicode_without_clipboard_or_enter(self):
         import pilot_windows as native
         message = "Проверяю текст для Джарвиса 42 🕐"

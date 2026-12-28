@@ -4,7 +4,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent
+# A packaged Mac app must never write data or load configuration inside its signed bundle.
+BASE_DIR = (Path(os.environ["JARVIS_DATA_DIR"]) if os.environ.get("JARVIS_DATA_DIR")
+            else Path(__file__).resolve().parent)
+if os.environ.get("JARVIS_DATA_DIR"):
+    BASE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
 load_dotenv(BASE_DIR / ".env")
 
 

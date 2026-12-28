@@ -1,3 +1,5 @@
+**MacBook / macOS** · [Mac app, commands and build instructions](MACOS.md) · [Исходная версия для Windows](#установка)
+
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero-still.webp">

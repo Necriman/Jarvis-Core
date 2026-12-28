@@ -19,3 +19,9 @@ __pycache__/
 android/
 *.zip
 *.part
+
+# Local macOS build artifacts
+/macos/.build/
+/macos/Dependencies/
+/macos/.swiftpm/
+.DS_Store

@@ -4,6 +4,7 @@ import ctypes
 import logging
 import re
 import shutil
+import sys
 import time
 from datetime import datetime, timedelta
 from functools import partial
@@ -43,10 +44,14 @@ CAN_DO = ("Открываю программы, сайты и видео, упр
 # ---------- состояние ноутбука ----------
 
 def disk_text() -> str:
+    if sys.platform == "darwin":
+        return f"На диске свободно {shutil.disk_usage(config.BASE_DIR).free // 2**30} ГБ."
     return f"На диске {config.BASE_DIR.drive} свободно {shutil.disk_usage(config.BASE_DIR.anchor).free // 2**30} ГБ."
 
 
 def pc_status() -> str:
+    if sys.platform == "darwin":
+        return " ".join((power.battery_text(), disk_text()))
     class Memory(ctypes.Structure):
         _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("values", ctypes.c_uint64 * 7)]
 

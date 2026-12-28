@@ -121,6 +121,8 @@ def _brighter(up: bool, by: str | None):
 
 def _own_app(m):
     def show():
+        if hasattr(tools, "show_jarvis"):
+            return tools.show_jarvis()
         import tray
 
         tray.open_app()

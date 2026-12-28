@@ -1,6 +1,7 @@
 """Команды без языковой модели: как говорят и что из этого выходит. Настоящих действий здесь нет."""
 import tempfile
 import time
+import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -154,6 +155,7 @@ class PowerTests(unittest.TestCase):
             (False, 40), (False, 15), (False, 14), (False, 7), (False, 5), (True, 6), (False, 15), (False, -1))]
         self.assertEqual(said, [False, True, False, True, False, False, True, False])
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows desktop integration")
     def test_shutdown_can_be_stopped(self):
         power.shut_down(delay=.3)
         self.assertTrue(power.forget())

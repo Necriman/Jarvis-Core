@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -512,30 +513,31 @@ def navigate(combo):
 
 # ---------- окна ----------
 
-_user32, _kernel32, _dwm = (ctypes.WinDLL(name) for name in ("user32", "kernel32", "dwmapi"))
-BROWSERS = {"chrome", "msedge", "firefox", "opera", "browser", "brave", "vivaldi"}  # browser — это Яндекс Браузер
-_EACH_WINDOW = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-for _function, _result, *_arguments in (
-    (_user32.EnumWindows, wintypes.BOOL, _EACH_WINDOW, wintypes.LPARAM),
-    (_user32.IsWindowVisible, wintypes.BOOL, wintypes.HWND),
-    (_user32.IsZoomed, wintypes.BOOL, wintypes.HWND),
-    (_user32.GetWindow, wintypes.HWND, wintypes.HWND, wintypes.UINT),
-    (_user32.GetWindowLongW, ctypes.c_long, wintypes.HWND, ctypes.c_int),
-    (_user32.GetForegroundWindow, wintypes.HWND),
-    (_user32.GetClassNameW, ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int),
-    (_user32.GetWindowTextW, ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int),
-    (_user32.GetWindowThreadProcessId, wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD)),
-    (_user32.PostMessageW, wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM),
-    (_user32.ShowWindow, wintypes.BOOL, wintypes.HWND, ctypes.c_int),
-    (_user32.SetForegroundWindow, wintypes.BOOL, wintypes.HWND),
-    (_user32.FindWindowW, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR),
-    (_kernel32.OpenProcess, wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
-    (_kernel32.QueryFullProcessImageNameW, wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-     ctypes.POINTER(wintypes.DWORD)),
-    (_kernel32.CloseHandle, wintypes.BOOL, wintypes.HANDLE),
-    (_dwm.DwmGetWindowAttribute, ctypes.c_long, wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD),
-):
-    _function.restype, _function.argtypes = _result, _arguments
+if sys.platform == "win32":
+    _user32, _kernel32, _dwm = (ctypes.WinDLL(name) for name in ("user32", "kernel32", "dwmapi"))
+    BROWSERS = {"chrome", "msedge", "firefox", "opera", "browser", "brave", "vivaldi"}  # browser — это Яндекс Браузер
+    _EACH_WINDOW = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    for _function, _result, *_arguments in (
+        (_user32.EnumWindows, wintypes.BOOL, _EACH_WINDOW, wintypes.LPARAM),
+        (_user32.IsWindowVisible, wintypes.BOOL, wintypes.HWND),
+        (_user32.IsZoomed, wintypes.BOOL, wintypes.HWND),
+        (_user32.GetWindow, wintypes.HWND, wintypes.HWND, wintypes.UINT),
+        (_user32.GetWindowLongW, ctypes.c_long, wintypes.HWND, ctypes.c_int),
+        (_user32.GetForegroundWindow, wintypes.HWND),
+        (_user32.GetClassNameW, ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int),
+        (_user32.GetWindowTextW, ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int),
+        (_user32.GetWindowThreadProcessId, wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD)),
+        (_user32.PostMessageW, wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM),
+        (_user32.ShowWindow, wintypes.BOOL, wintypes.HWND, ctypes.c_int),
+        (_user32.SetForegroundWindow, wintypes.BOOL, wintypes.HWND),
+        (_user32.FindWindowW, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR),
+        (_kernel32.OpenProcess, wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
+        (_kernel32.QueryFullProcessImageNameW, wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+         ctypes.POINTER(wintypes.DWORD)),
+        (_kernel32.CloseHandle, wintypes.BOOL, wintypes.HANDLE),
+        (_dwm.DwmGetWindowAttribute, ctypes.c_long, wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD),
+    ):
+        _function.restype, _function.argtypes = _result, _arguments
 
 
 def _window(hwnd) -> dict:
@@ -831,3 +833,12 @@ def execute(name: str, args: dict, last_user_text: str):
     if name not in HANDLERS:
         raise ValueError(f"Неизвестный инструмент {name}")
     return HANDLERS[name]({**DEFAULTS.get(name, {}), **(args or {}), "last_user_text": last_user_text})
+
+# Keep the same public actions for the shared parser. Mac commands go through a
+# closed set of native actions, never the Windows handler table above.
+if sys.platform == "darwin":
+    from mac_tools import (
+        KNOWN_FOLDERS, _find_windows, _list_windows, capture_screen, change_volume,
+        execute, find_app, laptop_brightness, mute, navigate, read_screen,
+        save_screenshot, show_jarvis, volume_text, warm_start_apps, youtube_newest,
+    )

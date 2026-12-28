@@ -2,6 +2,7 @@
 import ctypes
 import logging
 import subprocess
+import sys
 import threading
 import time
 
@@ -31,6 +32,9 @@ def status() -> tuple[bool, int]:
 
 
 def battery_text() -> str:
+    if sys.platform == "darwin":
+        import mac_tools
+        return mac_tools.battery()
     data = _read()
     mains, charge = status()
     if data is None or charge < 0:
@@ -88,6 +92,8 @@ def start(speak, telegram) -> None:
 def shut_down(restart: bool = False, delay: float = 20) -> str:
     """Своя отсрочка, а не «shutdown /t 20»: с ней Windows закрыла бы программы силой, вместе с несохранённым."""
     global _stop
+    if sys.platform != "win32":
+        return "Выключение доступно только в Windows."
     forget()
     _stop = threading.Event()
     threading.Thread(target=_countdown, args=(_stop, restart, time.time() + delay), name="shutdown", daemon=True).start()

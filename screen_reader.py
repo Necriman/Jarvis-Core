@@ -77,6 +77,8 @@ def target(text):
 
 def capture(question):
     """Один кадр для OCR и Qwen. Никаких файлов, облака и изменений координат мыши."""
+    if hasattr(tools, "capture_screen"):
+        return tools.capture_screen(question)
     from PIL import Image
 
     png = tools.grab_screen_png(1920, **target(question))
@@ -180,6 +182,8 @@ def recognize(png):
 
 
 def read(question=""):
+    if hasattr(tools, "read_screen"):
+        return tools.read_screen()
     try:
         text = recognize(tools.grab_screen_png(1920, **target(question)))
         if not text:
