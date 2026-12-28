@@ -35,14 +35,18 @@ nonisolated final class SphereRenderer {
         base = []; sine = []; cosine = []; grain = []
         base.reserveCapacity(count); sine.reserveCapacity(count); cosine.reserveCapacity(count); grain.reserveCapacity(count)
         for _ in 0..<count {
-            let u = random() * 2 * .pi
-            let v = (floor(random() * 94) + normal() * 0.055) * (2 * .pi / 94)
+            let u: Float = random() * 2 * .pi
+            let v: Float = (floor(random() * 94) + normal() * 0.055) * (2 * .pi / 94)
             let g = random()
-            let radius = 0.69 + 0.225 * cos(v) + normal() * (0.0006 + 0.037 * pow(g, 12))
-            let a = 2*u + 2*v + 0.4*sin(3*u), b = 2*u + 1.5*cos(v)
+            let radius: Float = 0.69 + 0.225 * cos(v) + normal() * (0.0006 + 0.037 * pow(g, 12))
+            let a: Float = 2*u + 2*v + 0.4*sin(3*u)
+            let b: Float = 2*u + 1.5*cos(v)
             func project(_ r: Float, _ z: Float) -> SIMD3<Float> {
-                let x = r * cos(u), y = r * 0.883 * sin(u) + z * 0.47
-                return [x*0.866 + y*0.5, y*0.866 - x*0.5, z*0.883 - r*0.47*sin(u)]
+                let height: Float = r * sin(u)
+                let x: Float = r * cos(u)
+                let y: Float = height * 0.883 + z * 0.47
+                let depth: Float = z * 0.883 - height * 0.47
+                return SIMD3<Float>(x * 0.866 + y * 0.5, y * 0.866 - x * 0.5, depth)
             }
             base.append(project(radius, 0.41 * sin(v)))
             sine.append(project(0.08 * cos(a), 0.25 * cos(b)))
@@ -58,7 +62,7 @@ nonisolated final class SphereRenderer {
         let (cy, sy, cp, sp) = (Float(cos(yaw)), Float(sin(yaw)), Float(cos(pitch)), Float(sin(pitch)))
         let diameter = Float(size)
         let scale = diameter * (0.418 + 0.012*l), shift = diameter * 0.035 * max(0, cy*cp)
-        let gain = min(7, pow(diameter/480, 1.7)) * (12 + l*5) * (186_000 / Float(count))
+        let gain: Float = min(7, pow(diameter/480, 1.7)) * (12 + l*5) * (186_000 / Float(count))
         var light = [Float](repeating: 0, count: size*size)
         for i in 0..<count {
             let p = base[i] + sine[i]*s + cosine[i]*c

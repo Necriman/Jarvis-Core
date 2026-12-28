@@ -1,9 +1,7 @@
-**MacBook / macOS** · [Mac app, commands and build instructions](MACOS.md) · [Исходная версия для Windows](#установка)
-
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/hero-still.webp">
-    <img src="docs/hero.webp" width="100%" alt="Jarvis, голосовой помощник для Windows. Рядом с именем движется кольцо из голубых частиц">
+    <img src="docs/hero.webp" width="100%" alt="Jarvis, голосовой помощник для Windows и Mac. Рядом с именем движется кольцо из голубых частиц">
   </picture>
 </p>
 
@@ -15,8 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.exe"><img src="docs/download.png" width="300" alt="Скачать установщик для Windows"></a>
+  <a href="https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.exe"><img src="docs/download.png" width="300" alt="Скачать для Windows"></a>
+  &nbsp;
+  <a href="https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.dmg"><img src="docs/download-mac.png" width="300" alt="Скачать для Mac"></a>
 </p>
+
+<p align="center"><sub>Windows 10 и 11, 64 бита &nbsp;·&nbsp; macOS 14 и новее, Apple silicon &nbsp;·&nbsp; <a href="https://github.com/Necriman/Jarvis-Core/releases/latest">что нового</a></sub></p>
 
 <p align="center">
   <a href="#установка">Установка</a> · <a href="#команды">Команды</a> · <a href="#как-это-работает">Как это работает</a> · <a href="#где-обрабатываются-данные">Данные</a>
@@ -45,9 +47,12 @@
 | 🇬🇧 | Jarvis, open YouTube | Команда на английском |
 | 🇺🇿 | Jarvis, telegramni och | Команда на узбекском |
 | 🔇 | Выключи микрофон | Jarvis перестаёт слушать, пока вы не включите микрофон |
+| 💭 | Привет, Джарвис | Разговор: дальше можно говорить без имени |
 | 🔁 | Повтори | Последний ответ в этом диалоге |
 
 Понимает русский, английский и узбекский, отвечает по-русски. Узбекскую речь разбирает отдельная небольшая модель: простые команды она слышит уверенно, длинные фразы хуже.
+
+Разговор без имени длится, пока вы отвечаете. Он закончится, если сказать «нет, спасибо» или помолчать. Одна команда, например «Джарвис, открой калькулятор», разговор не начинает.
 
 Микрофон выключается голосом, кнопкой в окне или в меню значка у часов. На час: «не слушай час». Обратно он включается кнопкой, F2 или через меню.
 
@@ -58,6 +63,8 @@
 Скажите «Джарвис, включи пилот», затем опишите действие, и помощник сам выполнит его в окнах программ. Следите за выбранным окном. Остановить выполнение можно голосом «Стоп» или из меню в трее.
 
 ## Установка
+
+### Windows
 
 Нужна 64-разрядная Windows 10 или 11 на процессоре Intel или AMD. Права администратора не требуются.
 
@@ -73,8 +80,18 @@ Get-FileHash .\Jarvis-Setup.exe
 
 Если установка прервалась, запустите её снова: скачанное не загружается второй раз. Чтобы обновить Jarvis, поставьте новую версию в ту же папку, задачи и настройки сохранятся. Удаление находится в «Параметры → Приложения → Jarvis Core».
 
+### Mac
+
+Нужен Mac на Apple silicon с macOS 14 или новее.
+
+1. Скачайте [Jarvis-Setup.dmg](https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.dmg), откройте его и запустите **Jarvis Setup**.
+2. Программа не подписана платным сертификатом Apple, поэтому macOS остановит первый запуск. Сверьте файл с суммой `SHA256SUMS-mac`, затем нажмите «Всё равно открыть» в «Системные настройки → Конфиденциальность и безопасность».
+3. Выберите папку, нажмите **Установить** и разрешите Jarvis микрофон.
+
+На Mac пока нет пилота, диктовки, фильтра голоса, телевизора и выключения компьютера. Подробнее: [MACOS.md](MACOS.md).
+
 <details>
-<summary>Установка из исходников</summary>
+<summary>Установка на Windows из исходников</summary>
 
 [Скачайте ZIP](https://github.com/Necriman/Jarvis-Core/archive/refs/heads/main.zip), распакуйте в отдельную папку и запустите **Install.cmd** или **Install-Qwen.cmd**. Если Python 3.12 x64 ещё не установлен:
 
