@@ -18,6 +18,7 @@ import languages
 import mic
 import quick
 import speaker
+import talk
 import wake
 from wake import has_wake_word, is_wake_token
 
@@ -49,6 +50,7 @@ class _WakeStripper:
 WAKE_PREFIX = _WakeStripper()
 STOP_WORDS = ("стоп", "отбой", "отмена", "спасибо, всё", "ничего", "хватит", "закончи диалог",
               "выключи режим диалога")
+TALK_NEXT_SEC = 6  # сколько ждать следующую фразу в уже идущем разговоре
 DIALOG_START = re.compile(r"(?:(?:включи|запусти|начни) )?(?:режим диалога|диалог)|давай поговорим")
 
 
@@ -151,8 +153,7 @@ def _listen_for_command(stt, listener, tray) -> str | None:
 ACK_AFTER_SEC = 1.25
 ACK_COMMAND = f"Принял, {config.USER_TITLE}."
 ACK_QUESTION = f"Секунду, {config.USER_TITLE}."
-QUESTION_START = re.compile(r"^\W*(какая|какой|какое|какие|сколько|что|как|почему|зачем|когда|где|кто|чей|есть ли)\b",
-                            re.IGNORECASE)
+QUESTION_START = talk.QUESTION
 
 
 def ask_with_ack(brain, tts, command: str, listener=None) -> tuple[str, bool]:
@@ -200,6 +201,17 @@ def ask_with_ack(brain, tts, command: str, listener=None) -> tuple[str, bool]:
     return reply, streamed
 
 
+def _may_follow(command: str, listener, casual: bool) -> bool:
+    """Продолжение без имени: опасное — только уверенно узнанному голосу. Если профиля голоса нет,
+    в свободной беседе принимаем лишь понятные команды и вопросы, иначе за хозяина ответил бы телевизор."""
+    if not command:
+        return False
+    if not listener.followup_sure and NEEDS_SURE_VOICE.search(command):
+        log.info("Не выполнил: для такой команды нужен уверенно узнанный голос")
+        return False
+    return not casual or config.SPEAKER_PROFILE.exists() or talk.clear(command)
+
+
 def _show_listening(stt, listener, tray) -> None:
     """Зажечь «слушаю», только если в звуке и правда есть имя: быстрый детектор путает его с похожими словами."""
     if listener.last_forced:
@@ -232,6 +244,7 @@ def voice_loop(brain, stt, tts, listener) -> None:
 
         # Режим включается явно на одну беседу. Каждую реплику проверяет голосовой фильтр.
         dialog_until = 0
+        talking = offered = own_question = False
         while command:
             clean = command.lower().strip(" .,!?")
             if clean in STOP_WORDS:
@@ -239,7 +252,15 @@ def voice_loop(brain, stt, tts, listener) -> None:
                 tray.set_state("speaking")
                 tts.speak(f"Хорошо, {config.USER_TITLE}.")
                 break
+            if own_question and talk.enough(command):  # ответ на «что-нибудь ещё?»
+                events.add("user", command, "voice")
+                reply = talk.goodbye(command)
+                events.add("jarvis", reply, "voice")
+                tray.set_state("speaking")
+                tts.speak(reply)
+                break
             tray.set_state("thinking")
+            started = time.monotonic()
             events.add("user", command, "voice")
             if DIALOG_START.fullmatch(clean):
                 streamed = False
@@ -250,20 +271,31 @@ def voice_loop(brain, stt, tts, listener) -> None:
                     reply = "Сначала настройте фильтр в разделе «Мой голос»."
             else:
                 reply, streamed = ask_with_ack(brain, tts, command, listener)
-            events.add("jarvis", reply, "voice")
+            more, question = talk.after_reply(reply, command, talking, offered, time.monotonic() - started)
+            if dictation.REQUEST.is_set() or mic.is_off() or brain.pilot.active():
+                question = ""
+            own_question = bool(question) or talk.greeting(command)
+            if question:
+                offered = True
+            events.add("jarvis", f"{reply} {question}".strip(), "voice")
             if not streamed:
                 tray.set_state("speaking")
-                tts.speak(reply)
+                tts.speak(f"{reply} {question}".strip())
+            elif question:
+                tts.speak(question)
             listener.flush()
             if listener.barge_pending():
                 break  # перебили — новая команда уже записывается, её примет wait_for_wake
             dialogue = (time.monotonic() < dialog_until or brain.pilot.active()) and config.SPEAKER_PROFILE.exists()
-            if dictation.REQUEST.is_set() or (not dialogue and not reply.rstrip().endswith("?")):
+            if dictation.REQUEST.is_set() or mic.is_off() or (not dialogue and not more):
                 break
             tray.set_state("listening")
-            audio = listener.record_followup(wait_sec=8, silence_sec=0.55 if dialogue else 1.0, max_sec=30 if dialogue else 120)
+            audio = listener.record_followup(wait_sec=8 if dialogue or question or not talking else TALK_NEXT_SEC, silence_sec=0.55 if dialogue else 1.0, max_sec=30 if dialogue else 120)
             tray.set_state("thinking")
             command = _strip_leading_wake(stt.transcribe_command(audio)) if audio else ""
+            if not dialogue and not _may_follow(command, listener, own_question or talking):
+                command = ""
+            talking = talking or own_question
             log.info("Ответ пользователя: %r", command)
         listener.flush()
 

@@ -12,7 +12,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Jarvis Core Setup")]
 [assembly: AssemblyCompany("tonnelbusiness & ibodullosafarovv")]
 [assembly: AssemblyProduct("Jarvis Core")]
-[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
 
 internal sealed class Setup : Form
 {
@@ -89,8 +89,8 @@ internal sealed class Setup : Form
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        Controls.Add(new Brand { Bounds = new Rectangle(28,22,26,26) });
-        TextAt("Jarvis Core",58,17,134,34,Theme.Medium(16),Theme.Ink);
+        Controls.Add(new Brand { Bounds = new Rectangle(28,18,32,32) });
+        TextAt("Jarvis Core",68,17,134,34,Theme.Medium(16),Theme.Ink);
         Controls.Add(new Founders { Bounds = new Rectangle(384,16,348,38) });
 
         orb.Bounds = new Rectangle(28,66,316,292);
@@ -167,7 +167,7 @@ internal sealed class Setup : Form
         if (!String.Equals(Application.ExecutablePath,exe,StringComparison.OrdinalIgnoreCase)) File.Copy(Application.ExecutablePath,exe,true);
         using (var key = Registry.CurrentUser.CreateSubKey(uninstallKey)) {
             key.SetValue("DisplayName","Jarvis Core");
-            key.SetValue("DisplayVersion","1.1.1");
+            key.SetValue("DisplayVersion","1.1.2");
             key.SetValue("Publisher","tonnelbusiness & ibodullosafarovv");
             key.SetValue("DisplayIcon",Path.Combine(folder,"Jarvis.exe"));
             key.SetValue("InstallLocation",folder);
