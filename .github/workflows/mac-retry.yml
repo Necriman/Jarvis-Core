@@ -1,0 +1,24 @@
+name: Mac retry
+# GitHub отменяет сборку, если за 15 минут не нашлось свободного Mac. Тогда запускаем её снова.
+# Настоящую ошибку сборки не повторяем: там задание успело выполнить хотя бы один шаг.
+on:
+  workflow_run:
+    workflows: [Mac]
+    types: [completed]
+permissions:
+  actions: write
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 30
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - run: |
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs" --jq '[.jobs[] | select(.name | contains("intel") | not)]')
+          ready=$(jq '[.[] | select(.conclusion == "success")] | length' <<< "$jobs")
+          broken=$(jq '[.[] | select(.conclusion == "failure" and (.steps | length) > 0)] | length' <<< "$jobs")
+          echo "готово: $ready, с ошибкой: $broken"
+          if [ "$ready" = 0 ] && [ "$broken" = 0 ]; then gh run rerun "$RUN" --failed; fi
