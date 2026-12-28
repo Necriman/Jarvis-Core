@@ -4,10 +4,12 @@ import re
 import threading
 
 import daily
+import local_actions
 import offline
 import pilot
 import power
 import quick
+import screen_reader
 import tools
 
 log = logging.getLogger("jarvis.brain")
@@ -73,9 +75,16 @@ class Brain:
                 return "Не получилось выполнить команду."
         if channel not in ("voice", "app"):
             return "Доступно только в локальном приложении."
+        if (able := local_actions.ability(text)) is not None:
+            return able
+        command = offline.needs_tools(text) and not (screen_reader.intent(text) or offline.LOCAL.fullmatch(text.strip()))
+        if command and (done := local_actions.perform(text)):
+            return done
         answer = self.local.respond(channel, text, on_sentence, allow_chat=True)
+        if answer is None and command and not re.search(r"[а-яё]", text, re.I):
+            answer = offline.answer(text)  # вопрос на английском или узбекском
         if answer is not None:
             return answer
-        if offline.needs_tools(text):
-            return "Нет такой быстрой команды. Для управления экраном голосом включите пилот."
+        if command:
+            return "Эту команду я пока не выполняю. Скажите «что ты умеешь» или включите пилот для управления экраном."
         return "Локальная модель не ответила. Проверьте установку Qwen и Ollama."

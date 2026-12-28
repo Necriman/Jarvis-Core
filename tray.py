@@ -6,6 +6,7 @@ import sys
 import threading
 
 import config
+import mic
 
 log = logging.getLogger("jarvis.tray")
 
@@ -14,6 +15,7 @@ STATES = {
     "listening": ((40, 200, 90), "Джарвис: слушаю"),
     "thinking": ((240, 160, 30), "Джарвис: выполняю"),
     "speaking": ((90, 140, 255), "Джарвис: говорю"),
+    "off": ((120, 128, 140), "Джарвис: микрофон выключен"),
     "error": ((220, 50, 50), "Джарвис: ошибка — смотрите jarvis.log"),
 }
 
@@ -69,6 +71,8 @@ def _make_image(color, size=64):
 
 def set_state(state: str) -> None:
     global current
+    if state == "idle" and mic.is_off():
+        state = "off"
     current = state
     if _orb:
         _orb.changed.set()
@@ -81,6 +85,16 @@ def set_state(state: str) -> None:
         log.debug("Не удалось обновить значок: %s", e)
 
 
+def refresh() -> None:
+    """Микрофон включили или выключили."""
+    if current in ("idle", "off"):
+        set_state("idle")
+
+
+def _toggle_mic(icon, item):  # noqa: ARG001
+    mic.switch(mic.is_off())
+
+
 def open_app(icon=None, item=None):  # noqa: ARG001
     from pathlib import Path
 
@@ -90,7 +104,7 @@ def open_app(icon=None, item=None):  # noqa: ARG001
 
 
 def save_icon_file() -> None:
-    """jarvis.ico — значок для окна приложения и ярлыка на рабочем столе."""
+    """jarvis.ico — значок ярлыка на рабочем столе. Обычно он уже есть: его рисует desktop/make_icon.py."""
     path = config.BASE_DIR / "jarvis.ico"
     if not path.exists():
         sizes = (256, 128, 64, 48, 40, 32, 24, 20, 16)
@@ -143,6 +157,7 @@ def start() -> None:
         menu = pystray.Menu(
             pystray.MenuItem("Открыть Джарвиса", open_app, default=True),  # двойной/обычный щелчок по значку
             pystray.MenuItem(lambda item: STATES[current][1], None, enabled=False),
+            pystray.MenuItem("Микрофон", _toggle_mic, checked=lambda item: not mic.is_off()),
             pystray.MenuItem("Мини-сфера при разговоре", _toggle_orb, checked=lambda item: _show_orb),
             pystray.MenuItem("Остановить Пилот", _stop_pilot),
             pystray.MenuItem("Открыть лог", _open_log),

@@ -6,12 +6,12 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $archive = Join-Path $dist 'payload.zip'
 $files = @(
-    'README.md','api.py','app.pyw','brain.py','common.py','config.py','daily.py','desktop/Jarvis.ico',
+    'README.md','api.py','app.pyw','brain.py','common.py','config.py','daily.py','desktop/Jarvis.ico','desktop/Jarvis-off.ico',
     'desktop/Launcher.cs','desktop/build.ps1','desktop_commands.py','desktop_core_view.py','desktop_history.py',
-    'desktop_overlay.py','desktop_session.py','desktop_theme.py','dictation.py','events.py','jarvis.ico','listener.py',
-    'main.py','mat_voice.py','offline.py','pilot.py','pilot_windows.py','power.py','presence.py','quick.py',
+    'desktop_overlay.py','desktop_session.py','desktop_theme.py','dictation.py','events.py','founders.py','jarvis.ico','languages.py','listener.py',
+    'local_actions.py','main.py','mat_voice.py','mic.py','offline.py','pilot.py','pilot_windows.py','power.py','presence.py','quick.py',
     'requirements.txt','room_check.pyw','samsung_tv.py','screen_reader.py','setup.ps1','setup_mat.ps1',
-    'setup_offline.ps1','speaker.py','speech.py','timers.py','tools.py','tray.py','tray_orb.py','volume.py','when.py'
+    'setup_offline.ps1','speaker.py','speech.py','timers.py','tools.py','tray.py','tray_orb.py','volume.py','wake.py','when.py'
 )
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression

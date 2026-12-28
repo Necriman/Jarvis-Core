@@ -44,6 +44,9 @@ class Listener:
     _pushback = ()
     _loud_frames = 0
     is_muted = on_outage = None
+    off = staticmethod(lambda: False)  # выключен ли микрофон (mic.py)
+    hearing = False  # имя услышано, фраза ещё записывается
+    wake_head = b""  # звук, в котором послышалось имя
 
     def __init__(self):
         from vosk import KaldiRecognizer, Model, SetLogLevel
@@ -141,6 +144,8 @@ class Listener:
     def _next(self):
         if self._pushback:
             return self._pushback.popleft()
+        if self.off():
+            self._wait_until_on()
         tries = 0
         while True:
             try:
@@ -169,6 +174,19 @@ class Listener:
             if self.on_outage:
                 self.on_outage(False)
         return chunk
+
+    def _wait_until_on(self):
+        """Микрофон выключен: закрыть вход (в Windows погаснет его значок) и ждать, пока включат."""
+        self._close_input()
+        self._ring.clear()
+        self.level, self.result = 0.0, "off"
+        while self.off():
+            time.sleep(0.1)
+        self.result = "ready"
+        try:
+            self._open_input()
+        except NO_MICROPHONE as e:
+            log.warning("Микрофон не открылся (%s), жду его", str(e) or "не отдаёт звук")
 
     def _refresh_devices(self):
         """PortAudio запоминает список устройств при запуске: снова подключённый микрофон он увидит только после
@@ -313,6 +331,7 @@ class Listener:
         self._wake_count += 1
         self.result = "wake"
         self._rec.Reset()
+        self.wake_head = head
         if self.on_wake:
             self.on_wake()
         tail = self._record(already_speaking=True, silence_sec=COMMAND_SILENCE_SEC, max_sec=MAX_COMMAND_SEC)
@@ -403,7 +422,10 @@ class Listener:
     def wait_for_wake(self) -> bytes:
         """Блокирует, пока не услышит «Джарвис». Возвращает записанную фразу целиком."""
         with self._reading():
-            return self._wait_for_wake()
+            try:
+                return self._wait_for_wake()
+            finally:
+                self.hearing = False
 
     def _wait_for_wake(self) -> bytes:
         self.last_forced = False
@@ -469,10 +491,11 @@ class Listener:
             self._wake_count += 1
             self.result = "wake"
             self._rec.Reset()
+            # Whisper один раз проверит имя вместе с командой после окончания фразы.
+            head = self.wake_head = b"".join(self._ring)
+            self.hearing = True
             if self.on_wake:
                 self.on_wake()
-            # Whisper один раз проверит имя вместе с командой после окончания фразы.
-            head = b"".join(self._ring)
             self._ring.clear()
             tail = self._record(already_speaking=True, silence_sec=COMMAND_SILENCE_SEC,
                                 max_sec=MAX_COMMAND_SEC, quiet_frames=min(quiet_frames, 4))

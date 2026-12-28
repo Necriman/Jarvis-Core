@@ -13,6 +13,7 @@ if sys.stdout is None:
     sys.stdout = sys.stderr
 
 import customtkinter as ctk
+import founders
 from desktop_commands import CommandsView, DesktopPreferences
 from desktop_core_view import MODE_ACCENTS, CoreView
 from desktop_history import HistoryView
@@ -32,6 +33,7 @@ STATES = {
     "starting": ("Подключение…", ""),
     "offline": ("Jarvis отключён", "Запустите службу, чтобы отправлять команды."),
     "idle": ("Скажите «Джарвис»", ""),
+    "off": ("Микрофон выключен", "Jarvis не слушает. Команды можно писать."),
     "listening": ("Слушаю", ""),
     "thinking": ("Готовлю ответ…", ""),
     "speaking": ("Отвечаю", ""),
@@ -60,11 +62,13 @@ class JarvisApp(ctk.CTk, DesktopSession):
         app_icon = BASE / "desktop" / "Jarvis.ico"
         if not app_icon.is_file():
             app_icon = BASE / "jarvis.ico"
+        self.app_icon = app_icon
         if app_icon.is_file():
             self.iconbitmap(str(app_icon))
 
         self.mode = "starting"
         self.microphone_ready = False
+        self.mic_off = False
         self.dictating = False
         self.dictation_text = None
         self.page = "home"
@@ -119,8 +123,9 @@ class JarvisApp(ctk.CTk, DesktopSession):
         brand = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
         brand.grid(row=0, column=0, sticky="w")
         self._label(brand, " Jarvis", 21, INK, True, image=icon("brand", size=26), compound="left").grid(row=0, column=0)
-        self.byline = self._label(brand, "by @tonnelbusiness", 11, MUTED, height=16)
-        self.byline.grid(row=0, column=1, sticky="s", padx=(8, 0), pady=(0, 3))
+        self.byline = self._label(brand, "", image=self._picture(founders.pair, 20), cursor="hand2")
+        self.byline.grid(row=0, column=1, padx=(12, 0))
+        self.byline.bind("<Button-1>", lambda _: self._select_page("settings"))
         self.navigation = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
         self.navigation.grid(row=0, column=1)
         self.nav_buttons, self._markers = {}, {}
@@ -136,9 +141,15 @@ class JarvisApp(ctk.CTk, DesktopSession):
             marker.grid(row=1, column=i, sticky="ew", padx=round(16*self.header._get_widget_scaling()))
             self._markers[page] = marker
         self.compact_icons = (icon("compact", SECONDARY, 19), icon("expand", SECONDARY, 19))
-        self.compact_button = button(self.header, "Мини", self._toggle_compact, width=80, style="quiet")
+        tools = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
+        tools.grid(row=0, column=2, sticky="e")
+        self.mic_icons = (icon("mic", SECONDARY, 19), icon("mic-off", ERROR, 19))
+        self.mic_switch = button(tools, "", self._toggle_microphone, width=40, style="quiet")
+        self.mic_switch.configure(image=self.mic_icons[0])
+        self.mic_switch.grid(row=0, column=0, padx=(0, 4))
+        self.compact_button = button(tools, "Мини", self._toggle_compact, width=80, style="quiet")
         self.compact_button.configure(image=self.compact_icons[0])
-        self.compact_button.grid(row=0, column=2, sticky="e")
+        self.compact_button.grid(row=0, column=1)
 
     def _build_workspace(self):
         self.stage = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=0)
@@ -352,7 +363,20 @@ class JarvisApp(ctk.CTk, DesktopSession):
                         fg_color=FIELD, corner_radius=5).grid(row=0, column=3*col)
             self._label(shortcuts, action, 13, MUTED).grid(row=0, column=3*col+1, padx=(7, 0))
 
-        self._label(self.settings, "Made with ♥ by @tonnelbusiness", 12, MUTED).grid(row=7, column=0, pady=(0, 6))
+        authors = ctk.CTkFrame(self.settings, fg_color=SURFACE, corner_radius=0)
+        authors.grid(row=7, column=0, pady=(16, 8))
+        for i, (_, name, role, *_colors) in enumerate(founders.PEOPLE):
+            if i:
+                tk.Frame(authors, bg=BORDER, width=1).grid(row=0, column=2, rowspan=2, sticky="ns", padx=26, pady=5)
+            side = 3 * i
+            self._label(authors, "", image=self._picture(founders.coin, 34, i)).grid(row=0, column=side, rowspan=2, padx=(0, 11))
+            self._label(authors, name, 14, INK, True, height=20).grid(row=0, column=side+1, sticky="sw")
+            self._label(authors, role, 12, MUTED, height=17).grid(row=1, column=side+1, sticky="nw")
+
+    @staticmethod
+    def _picture(draw, height, *args):
+        image = draw(*args, height*4)
+        return ctk.CTkImage(image, size=(round(image.width/4), height))
 
     def _speaker_dialog(self):
         if not self._session_ready():
@@ -634,6 +658,7 @@ class JarvisApp(ctk.CTk, DesktopSession):
         self.core.set_mode(mode)
 
         connected = self.mode not in ("offline", "starting")
+        enable_button(self.mic_switch, connected and self.microphone_ready)
         enable_button(self.mic_button, connected and self.microphone_ready and mode != "listening")
         enable_button(self.send_button, connected)
         self._voice_selection_changed()
@@ -656,6 +681,18 @@ class JarvisApp(ctk.CTk, DesktopSession):
 
     def on_microphone(self, available):
         self.microphone_ready = available
+        self._render_status()
+
+    def _toggle_microphone(self):
+        self.switch_microphone(self.mic_off)
+
+    def on_mic_off(self, off):
+        """Перечёркнутый микрофон в окне и на панели задач."""
+        self.mic_off = off
+        self.mic_switch.configure(image=self.mic_icons[off])
+        picture = self.app_icon.with_name("Jarvis-off.ico") if off else self.app_icon
+        if picture.is_file():
+            self.iconbitmap(str(picture))
         self._render_status()
 
     def on_dictation(self, active):
@@ -743,7 +780,7 @@ class JarvisApp(ctk.CTk, DesktopSession):
                 text = "Диктовка"
             elif self.mode == "thinking" and not self.microphone_ready:
                 text = "Подключаю микрофон…"
-            elif self.mode != "idle":
+            elif self.mode not in ("idle", "off"):
                 text = STATES[self.mode][0]
         if text:
             self.composer_notice.configure(text=text, text_color=ACCENT)

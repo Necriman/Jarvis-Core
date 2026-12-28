@@ -123,6 +123,7 @@ try {
     Write-Step 60 'Загружаю дополнительные голоса'
     Get-Optional 'голос Silero 4' { Get-Checked 'https://models.silero.ai/models/tts/ru/v4_ru.pt' (Join-Path $models 'silero_v4_ru.pt') '896ab96347d5bd781ab97959d4fd6885620e5aab52405d3445626eb7c1414b00' }
     Get-Optional 'голоса Vosk' { Get-Model 'https://alphacephei.com/vosk/models/vosk-model-tts-ru-0.7-multi.zip' 'vosk-model-tts-ru-0.7-multi' '5da7414fabad4df88ed2f3b930798506fe1fad40abdf1c742f7b05802d62de38' 'model.onnx' }
+    Get-Optional 'узбекская речь' { Get-Model 'https://alphacephei.com/vosk/models/vosk-model-small-uz-0.22.zip' 'vosk-model-small-uz-0.22' 'ffb77328df64f222a3fac6e368e0baff9dc1258f11b6b5ca5deaa82e5f688e6a' 'am\final.mdl' }
     Get-Optional 'фильтр голоса хозяина' { Get-Checked 'https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx' (Join-Path $models 'voxceleb_resnet34_LM.onnx') '7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068' }
 
     Write-Step 72 'Собираю Jarvis.exe'
