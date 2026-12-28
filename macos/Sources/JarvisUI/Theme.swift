@@ -19,81 +19,58 @@ public extension Color {
     }
 }
 
-/// Логотип: четыре полоски разной высоты.
+/// Значок Jarvis: тот же рисунок, что в desktop/make_icon.py.
 public struct BrandMark: View {
     private let size: CGFloat
-    public init(size: CGFloat = 26) { self.size = size }
+    public init(size: CGFloat = 30) { self.size = size }
 
     public var body: some View {
-        Canvas { canvas, area in
-            let k = area.width / 24
-            for (x, top, bottom) in [(1.2, 9.0, 16.0), (7.2, 4, 21), (13.2, 1, 18), (19.2, 6, 13)] {
-                let bar = CGRect(x: x*k, y: top*k, width: 3.6*k, height: (bottom - top)*k)
-                canvas.fill(Path(roundedRect: bar, cornerRadius: 1.8*k), with: .color(.ink))
+        ZStack {
+            RoundedRectangle(cornerRadius: size*0.27)
+                .fill(LinearGradient(colors: [Color(hex: 0x7EBEFF), Color(hex: 0x704EEB)], startPoint: .top, endPoint: .bottom))
+            RoundedRectangle(cornerRadius: size*0.25)
+                .fill(LinearGradient(colors: [Color(hex: 0x1E2C58), Color(hex: 0x0D0E20)], startPoint: .top, endPoint: .bottom))
+                .overlay {
+                    RadialGradient(colors: [Color(hex: 0x4682FF).opacity(0.55), .clear], center: .center, startRadius: 0, endRadius: size*0.5)
+                        .clipShape(RoundedRectangle(cornerRadius: size*0.25))
+                }
+                .padding(max(1, size/42))
+            Canvas { canvas, area in
+                let k = area.width / 24
+                for (x, top, bottom) in [(1.2, 9.0, 16.0), (7.2, 4, 21), (13.2, 1, 18), (19.2, 6, 13)] {
+                    let bar = CGRect(x: x*k, y: top*k, width: 3.6*k, height: (bottom - top)*k)
+                    canvas.fill(Path(roundedRect: bar, cornerRadius: 1.8*k),
+                                with: .linearGradient(Gradient(colors: [.white, Color(hex: 0xBCD6FF)]),
+                                                      startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: area.height)))
+                }
             }
+            .frame(width: size*0.68, height: size*0.68)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }
 
-public struct Founder: Identifiable, Sendable {
-    public let id: String
-    let letter: String, role: String
-    let light: Color, dark: Color, inside: Color
-
-    public static let all = [
-        Founder(id: "@tonnelbusiness", letter: "T", role: "Founder",
-                light: Color(hex: 0x78BEFF), dark: Color(hex: 0x3A5CEB), inside: Color(hex: 0x17224D)),
-        Founder(id: "@ibodullosafarovv", letter: "I", role: "Co-founder",
-                light: Color(hex: 0xBEA0FF), dark: Color(hex: 0x7046E1), inside: Color(hex: 0x271C4A))
-    ]
-}
-
-/// Кольцо с инициалом.
-public struct Coin: View {
-    private let person: Founder
-    private let size: CGFloat
-    public init(_ person: Founder, size: CGFloat) { self.person = person; self.size = size }
-
-    public var body: some View {
-        Text(person.letter).font(.system(size: size*0.48, weight: .semibold)).foregroundStyle(Color.ink)
-            .frame(width: size, height: size)
-            .background {
-                Circle().fill(LinearGradient(colors: [person.light, person.dark], startPoint: .topLeading, endPoint: .bottomTrailing))
-                Circle().fill(person.inside).padding(max(1, size*0.06))
-            }
-    }
-}
-
-/// Подпись двух основателей: короткая (два сцепленных кольца) и полная, с никами и ролями.
+/// Подпись двух основателей: ники и роли по сторонам от значка (или от тонкой черты, если значок уже рядом).
 public struct Signature: View {
-    private let compact: Bool
-    public init(compact: Bool = false) { self.compact = compact }
+    private let mark: Bool
+    public init(mark: Bool = true) { self.mark = mark }
 
     public var body: some View {
-        if compact {
-            HStack(spacing: -6) {
-                ForEach(Founder.all) { person in
-                    Coin(person, size: 20).padding(1.5).background(Color.surface, in: Circle())
-                }
-            }
-            .accessibilityElement().accessibilityLabel("Авторы: @tonnelbusiness и @ibodullosafarovv")
-        } else {
-            HStack(spacing: 26) {
-                ForEach(Array(Founder.all.enumerated()), id: \.element.id) { index, person in
-                    if index > 0 { Rectangle().fill(Color.border).frame(width: 1, height: 26) }
-                    HStack(spacing: 11) {
-                        Coin(person, size: 34)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(person.id).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.ink)
-                            Text(person.role).font(.system(size: 11)).foregroundStyle(Color.muted)
-                        }
-                    }
-                }
-            }
-            .fixedSize()
+        HStack(spacing: mark ? 18 : 14) {
+            person("@tonnelbusiness", "Founder", .trailing)
+            if mark { BrandMark(size: 42) } else { Rectangle().fill(Color.border).frame(width: 1, height: 26) }
+            person("@ibodullosafarovv", "Co-founder", .leading)
         }
+        .fixedSize()
+    }
+
+    private func person(_ name: String, _ role: String, _ side: HorizontalAlignment) -> some View {
+        VStack(alignment: side, spacing: 1) {
+            Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.ink)
+            Text(role).font(.system(size: 11)).foregroundStyle(Color.muted)
+        }
+        .frame(width: mark ? 130 : nil, alignment: side == .trailing ? .trailing : .leading)
     }
 }
 

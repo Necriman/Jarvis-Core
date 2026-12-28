@@ -98,12 +98,8 @@ struct MainView: View {
         ZStack {
             HStack {
                 HStack(spacing: 9) {
-                    BrandMark(size: 25)
+                    BrandMark(size: 30)
                     Text("Jarvis").font(.system(size: 20, weight: .semibold))
-                    if !mini {
-                        Button { page = .settings } label: { Signature(compact: true) }
-                            .buttonStyle(.plain).padding(.leading, 5).help("Авторы Jarvis")
-                    }
                 }
                 Spacer()
                 Button { session.setMic(!session.micOn) } label: {

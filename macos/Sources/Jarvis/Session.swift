@@ -30,6 +30,8 @@ struct Message: Identifiable {
     private var running = false      // вход микрофона открыт
     private var checking = false     // служба решает, назвали ли имя
     private var expecting = false    // следующая фраза — команда, имя не нужно
+    private var following = false    // идёт разговор: имя не нужно, но понятность фразы проверит служба
+    private var continueTalk = false // после ответа слушать дальше
     private var spokenCommand = false
     private(set) var messages: [Message] = []
     private(set) var tasks: [String] = []
@@ -130,7 +132,8 @@ struct Message: Identifiable {
         case "reply":
             busy = false
             append(.assistant, text)
-            if readReplies || spokenCommand { speak(text) } else { listenIfNeeded() }
+            continueTalk = event.listen == "yes"
+            if readReplies || spokenCommand { speak(text) } else { resume() }
             spokenCommand = false
         case "alarm":
             append(.alarm, text)
@@ -220,9 +223,10 @@ struct Message: Identifiable {
         expecting = false
     }
 
-    private func expect(seconds: Int) {
+    private func expect(seconds: Int, talk: Bool = false) {
         guard running else { return }
         expecting = true
+        following = talk
         timeout?.cancel()
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
@@ -262,7 +266,7 @@ struct Message: Identifiable {
         var fields = heard.texts
         fields["kind"] = "voice"
         fields["main"] = language.rawValue
-        fields["expected"] = expecting ? "yes" : "no"
+        fields["expected"] = !expecting ? "no" : following ? "talk" : "yes"
         do { try engine.send(fields) }
         catch { fail("Служба Jarvis остановилась.") }
     }
@@ -280,6 +284,7 @@ struct Message: Identifiable {
     }
 
     func silence() {
+        continueTalk = false
         speaker.stopSpeaking(at: .immediate)
         speaking = false
     }
@@ -295,7 +300,14 @@ struct Message: Identifiable {
     private func endedSpeech() {
         if !speaker.isSpeaking {
             speaking = false
-            listenIfNeeded()
+            resume()
         }
+    }
+
+    /// Снова слушать; в разговоре — несколько секунд без имени.
+    private func resume() {
+        listenIfNeeded()
+        if continueTalk { expect(seconds: 10, talk: true) }
+        continueTalk = false
     }
 }

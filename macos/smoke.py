@@ -66,6 +66,19 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         assert ask(ru="джарвис", en="jarvis", uz="jar ves", **voice)[-1]["kind"] == "named"
         heard = ask(ru="джарвис который час", en="", uz="", **voice)
         assert heard[0]["text"] == "который час" and "Сейчас" in heard[-1]["text"], heard
+        hello = ask(ru="джарвис привет", en="", uz="", **voice)[-1]
+        assert "Чем помочь?" in hello["text"] and hello["listen"] == "yes", hello
+        follow = dict(kind="voice", main="ru", expected="talk")
+        assert ask(ru="и вот он ему говорит", en="", uz="", **follow)[-1]["kind"] == "ignored"
+        more = ask(ru="который час", en="", uz="", **follow)[-1]
+        assert more["text"].endswith("Что-нибудь ещё?") and more["listen"] == "yes", more
+        bye = ask(ru="нет спасибо", en="", uz="", **follow)[-1]
+        assert (bye["text"], bye["listen"]) == ("Пожалуйста.", "no"), bye
+        ask(ru="джарвис привет", en="", uz="", **voice)
+        off = ask(answer="OK", ru="выключи микрофон", en="", uz="", **follow)[-1]
+        assert off["listen"] == "no" and "ещё" not in off["text"], off
+        single = ask(ru="джарвис который час", en="", uz="", **voice)[-1]
+        assert single["listen"] == "no" and "ещё" not in single["text"], single
         sky = ask("Почему небо голубое?", "Рассеяние света.")
         assert sky[0]["action"] == "chat" and sky[-1]["text"] == "Рассеяние света.", sky
         child.stdin.close()

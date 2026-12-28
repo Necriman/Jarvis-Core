@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 
 if __name__ == "__main__":
     os.environ.setdefault("JARVIS_DATA_DIR", str(Path.home() / "Library/Application Support/Jarvis Core"))
@@ -18,6 +19,7 @@ import local_actions
 import mac_tools as mac
 import mic
 import quick
+import talk
 import timers
 import wake
 
@@ -30,6 +32,33 @@ class MacDaily(daily.Daily):
     def _power(self, channel, cmd, personal, confirmed):
         if any(p.fullmatch(cmd) for p in (daily.SLEEP, daily.TURN_OFF, daily.KEEP_ON)):
             return "Для выключения, перезагрузки или сна используйте меню Apple."
+
+
+class Conversation:
+    """Одна беседа голосом. Приложение открывает микрофон для продолжения, если в ответе listen = yes."""
+
+    def __init__(self):
+        self.talking = self.offered = self.own_question = False
+        self.asked = False  # Джарвис сам спросил по делу, годится любой ответ
+
+    def accepts(self, text):
+        # Голос хозяина на Mac не проверяется: без имени берём только понятные просьбы, иначе ответил бы телевизор
+        return bool(text) and (self.asked or talk.clear(text))
+
+    def answer(self, brain, text):
+        """(ответ, слушать ли дальше)"""
+        if self.own_question and talk.enough(text):
+            return talk.goodbye(text), False
+        self.talking = self.talking or self.own_question
+        started = time.monotonic()
+        reply = brain.ask_mac(text)
+        more, question = talk.after_reply(reply, text, self.talking, self.offered, time.monotonic() - started)
+        if reply.startswith("Микрофон выключен"):
+            more, question = False, ""
+        self.offered = self.offered or bool(question)
+        self.own_question = bool(question) or talk.greeting(text)
+        self.asked = more and not self.own_question and reply.rstrip().endswith("?")
+        return f"{reply} {question}".strip(), more
 
 
 def switch_microphone(on, seconds=0):
@@ -98,8 +127,8 @@ def native_action(action, value=""):
     return response["value"]
 
 
-def snapshot(kind, text=""):
-    send(kind, text=text, tasks=daily._tasks(), timers=timers.load())
+def snapshot(kind, text="", **more):
+    send(kind, text=text, **more, tasks=daily._tasks(), timers=timers.load())
 
 
 # ---------- установка Qwen (вызывает Jarvis Setup) ----------
@@ -173,8 +202,10 @@ def main():
     snapshot("ready")
     offline.warmup()
     timers.start(None, lambda text, _: snapshot("alarm", text))
+    chat = Conversation()
     for line in sys.stdin:
         try:
+            listen = False
             message = json.loads(line)
             if message.get("kind") == "reset":
                 assistant.reset("app")
@@ -182,18 +213,27 @@ def main():
                 continue
             if message.get("kind") == "voice":
                 named, text = choose(message, message.get("main", "ru"))
-                if message.get("expected") != "yes" and not named:
+                expected = message.get("expected")
+                if not named and (expected not in ("yes", "talk") or expected == "talk" and not chat.accepts(text)):
                     send("ignored")
                     continue
+                if expected != "talk":
+                    chat = Conversation()
                 if not text:
                     send("named")  # сказали только имя, команда будет следующей фразой
                     continue
                 send("heard", text=text)
+                spoken = True
             else:
+                spoken = False
                 text = message["text"].strip()
             if not 1 <= len(text) <= 2000:
                 raise ValueError("Invalid input length")
-            snapshot("reply", assistant.ask_mac(text))
+            if spoken:
+                reply, listen = chat.answer(assistant, text)
+            else:
+                reply = assistant.ask_mac(text)
+            snapshot("reply", reply, listen="yes" if listen else "no")
         except (EOFError, BrokenPipeError):
             break
         except Exception:

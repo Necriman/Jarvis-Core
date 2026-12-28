@@ -23,10 +23,10 @@ struct SetupView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                BrandMark(size: 26)
+                BrandMark(size: 32)
                 Text("Jarvis Core").font(.system(size: 20, weight: .semibold)).padding(.leading, 4)
                 Spacer()
-                Signature()
+                Signature(mark: false)
             }
             .padding(.bottom, 18)
             HStack(alignment: .top, spacing: 40) {

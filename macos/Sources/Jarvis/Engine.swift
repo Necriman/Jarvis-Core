@@ -11,6 +11,7 @@ nonisolated struct Event: Decodable {
     var text: String?
     var action: String?
     var value: String?
+    var listen: String?
     var tasks: [String]?
     var timers: [Reminder]?
 }
