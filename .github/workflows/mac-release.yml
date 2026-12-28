@@ -1,0 +1,28 @@
+name: Mac release
+# Добавляет к выпуску установщик из уже проверенной сборки. Запускается вручную.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Номер удачной сборки Mac
+        required: true
+      tag:
+        description: Метка выпуска, например v1.1.2
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ inputs.run }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - run: |
+          gh run download "$RUN" --pattern 'Ready-*' --dir ready
+          cd "$(ls -d ready/Ready-* | head -1)"
+          shasum -a 256 -c SHA256SUMS-mac
+          gh release upload "$TAG" Jarvis-Setup.dmg SHA256SUMS-mac --clobber
