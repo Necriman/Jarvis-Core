@@ -11,7 +11,7 @@ uv python install --no-bin 3.12.16
 if [[ ! -x "$PYTHON" ]]; then
     uv venv --managed-python --python 3.12.16 "$BUILD_DIR/venv"
 fi
-uv pip install --python "$PYTHON" pyinstaller==6.22.3 python-dotenv==1.2.5
+uv pip install --python "$PYTHON" pyinstaller==6.22.3 python-dotenv==1.2.5 pillow
 fetch() {
     local file="$deps/$1"
     if [[ ! -f "$file" ]]; then
@@ -24,6 +24,8 @@ fetch vosk.whl https://files.pythonhosted.org/packages/44/19/5e8299237bc2005c3d1
 fetch Apache-2.0 https://www.apache.org/licenses/LICENSE-2.0.txt cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 fetch en.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip 30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498
 fetch ru.zip https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip 961d5ff98a17f4aa6de69864d0aa71fa5bac682301d2b5d17a3f24c5c99a46d4
+fetch uz.zip https://alphacephei.com/vosk/models/vosk-model-small-uz-0.22.zip ffb77328df64f222a3fac6e368e0baff9dc1258f11b6b5ca5deaa82e5f688e6a
+unzip -qo "$deps/uz.zip" -d "$deps"
 unzip -qo "$deps/en.zip" -d "$deps"
 unzip -qo "$deps/ru.zip" -d "$deps"
 unzip -p "$deps/vosk.whl" vosk/libvosk.dyld > "$deps/libvosk.dylib"
@@ -33,3 +35,4 @@ swift build --package-path macos -c release
 bash macos/freeze.sh
 bash macos/package.sh
 "$PYTHON" macos/smoke.py "$BUILD_DIR/Jarvis.app"
+bash macos/dmg.sh

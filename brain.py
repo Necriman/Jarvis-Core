@@ -4,6 +4,7 @@ import re
 import threading
 
 import daily
+import languages
 import local_actions
 import offline
 import pilot
@@ -42,6 +43,7 @@ class Brain:
             self.daily.cancel(channel)
 
     def ask(self, channel: str, text: str, on_sentence=None) -> str:
+        text = languages.to_russian(text)  # «open YouTube», «telegramni och» → готовая русская команда
         if channel in self._last_reply and REPEAT.fullmatch(quick.clean(text)):
             return self._last_reply[channel]
         self._last_reply[channel] = reply = self._ask(channel, text, on_sentence)

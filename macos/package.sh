@@ -10,19 +10,26 @@ cp macos/Info.plist "$contents"
 cp macos/.build/release/Jarvis "$contents/MacOS/"
 cp "$deps/libvosk.dylib" "$contents/Frameworks/"
 ditto "$dist/JarvisCore" "$resources/JarvisCore"
-for model in vosk-model-small-en-us-0.15 vosk-model-small-ru-0.22; do
+for model in vosk-model-small-en-us-0.15 vosk-model-small-ru-0.22 vosk-model-small-uz-0.22; do
     ditto "$deps/$model" "$resources/$model"
 done
-# Convert the original project's icon into a Mac icon set.
+# Тот же рисунок, что у значка Windows, с полями по сетке Apple. Каждый размер рисуется отдельно.
 icons="$dist/Jarvis.iconset"
 mkdir -p "$icons"
-for size in 16 32 128 256 512; do
-    sips -s format png -z "$size" "$size" jarvis.ico --out "$icons/icon_${size}x${size}.png" >/dev/null
-    sips -s format png -z "$((size*2))" "$((size*2))" jarvis.ico --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
-done
-if [[ ! -f "$resources/Jarvis.icns" || jarvis.ico -nt "$resources/Jarvis.icns" ]]; then
-    iconutil -c icns "$icons" -o "$resources/Jarvis.icns"
-fi
+"${PYTHON:-python3}" - "$icons" <<'PY'
+import sys
+sys.path.insert(0, "desktop")
+from PIL import Image
+from make_icon import draw
+for size in (16, 32, 128, 256, 512):
+    for scale in (1, 2):
+        side = size * scale
+        picture = draw(round(side * .82))
+        icon = Image.new("RGBA", (side, side))
+        icon.paste(picture, ((side - picture.width) // 2,) * 2)
+        icon.save(f"{sys.argv[1]}/icon_{size}x{size}{'@2x' if scale == 2 else ''}.png")
+PY
+iconutil -c icns "$icons" -o "$resources/Jarvis.icns"
 licenses="$resources/Licenses"
 stdlib="$("${PYTHON:-python3}" -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')"
 cp "$stdlib/LICENSE.txt" "$licenses/Python"

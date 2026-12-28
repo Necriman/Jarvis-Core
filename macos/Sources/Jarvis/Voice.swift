@@ -3,23 +3,37 @@ import CVosk
 import Foundation
 
 nonisolated enum Language: String, CaseIterable {
-    case english = "EN"
-    case russian = "RU"
+    case russian = "ru", english = "en", uzbek = "uz"
+
+    var title: String {
+        switch self {
+        case .russian: "По-русски"
+        case .english: "По-английски"
+        case .uzbek: "По-узбекски"
+        }
+    }
 
     var modelName: String {
-        self == .english ? "vosk-model-small-en-us-0.15" : "vosk-model-small-ru-0.22"
+        switch self {
+        case .russian: "vosk-model-small-ru-0.22"
+        case .english: "vosk-model-small-en-us-0.15"
+        case .uzbek: "vosk-model-small-uz-0.22"
+        }
     }
 }
 
-nonisolated struct Transcript: Sendable {
-    let text: String
-    let final: Bool
+/// Одна фраза глазами трёх моделей. Какая права, решает служба: см. choose в mac_engine.py.
+nonisolated struct Heard: Sendable {
+    let texts: [String: String]
 
-    var afterWake: String? {
-        let words = text.lowercased().split(separator: " ")
-        guard let first = words.first, ["jarvis", "джарвис", "джервис", "джарвиз", "жарвис"].contains(first)
-        else { return nil }
-        return words.dropFirst().joined(separator: " ")
+    /// Без имени фразу дальше не отправляем: чужие разговоры не покидают модуль микрофона.
+    func worthChecking(expected: Bool) -> Bool {
+        if expected { return texts.values.contains { !$0.isEmpty } }
+        return texts.values.contains { text in
+            text.split(separator: " ").contains { word in
+                ["jarvis", "jarves", "jar", "jalb", "james", "джарвис", "джервис", "джарвиз", "жарвис", "чарвис"].contains(word)
+            }
+        }
     }
 }
 
@@ -28,15 +42,15 @@ nonisolated enum VoiceError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .microphone: "Allow Jarvis to use the microphone in System Settings → Privacy & Security → Microphone."
-        case .model: "Couldn’t load the bundled speech model. Reopen the complete Jarvis app."
-        case .format: "No usable microphone input. Check Sound → Input in System Settings."
-        case .recognition: "Couldn’t transcribe this audio. Try the microphone again."
+        case .microphone: "Разрешите Jarvis микрофон: «Системные настройки → Конфиденциальность и безопасность → Микрофон»."
+        case .model: "Не загрузилась модель речи. Установите Jarvis заново."
+        case .format: "Микрофон не найден. Проверьте «Системные настройки → Звук → Вход»."
+        case .recognition: "Не удалось разобрать звук. Включите микрофон ещё раз."
         }
     }
 }
 
-// A single worker owns both Vosk handles for the lifetime of one listening session.
+// A single worker owns every Vosk handle for the lifetime of one listening session.
 nonisolated final class Recognizer {
     private let model: OpaquePointer
     private let decoder: OpaquePointer
@@ -57,39 +71,57 @@ nonisolated final class Recognizer {
         vosk_model_free(model)
     }
 
-    func feed(_ samples: [Int16]) throws -> Transcript {
+    /// Текст, если модель решила, что фраза закончилась.
+    func feed(_ samples: [Int16]) throws -> String? {
         let result = samples.withUnsafeBufferPointer {
             vosk_recognizer_accept_waveform_s(decoder, $0.baseAddress, Int32($0.count))
         }
         guard result >= 0 else { throw VoiceError.recognition }
-        let json = result == 1 ? vosk_recognizer_result(decoder) : vosk_recognizer_partial_result(decoder)
-        return try parse(json, final: result == 1)
+        return result == 1 ? try parse(vosk_recognizer_result(decoder)) : nil
     }
 
-    func finish() throws -> Transcript {
-        try parse(vosk_recognizer_final_result(decoder), final: true)
+    /// Закончить фразу сейчас и начать новую.
+    func finish() throws -> String {
+        try parse(vosk_recognizer_final_result(decoder))
     }
 
-    private func parse(_ json: UnsafePointer<CChar>?, final: Bool) throws -> Transcript {
+    private func parse(_ json: UnsafePointer<CChar>?) throws -> String {
         guard let json else { throw VoiceError.recognition }
-        struct Output: Decodable { var partial: String?; var text: String? }
-        let output = try JSONDecoder().decode(Output.self, from: Data(String(cString: json).utf8))
-        return Transcript(text: output.text ?? output.partial ?? "", final: final)
+        struct Output: Decodable { var text: String? }
+        return try JSONDecoder().decode(Output.self, from: Data(String(cString: json).utf8)).text ?? ""
+    }
+}
+
+/// Три модели слушают один звук. Конец фразы определяет первая из них, остальные закрывают её на том же месте.
+nonisolated final class Listener {
+    private let recognizers: [(code: String, recognizer: Recognizer)]
+
+    init(models: URL, rate: Double) throws {
+        recognizers = try Language.allCases.map {
+            ($0.rawValue, try Recognizer(at: models.appending(path: $0.modelName).path, rate: rate))
+        }
     }
 
-    @concurrent static func run(path: String, rate: Double, audio: AsyncStream<[Int16]>,
-                                receive: @MainActor @Sendable (Transcript) -> Void) async throws {
-        let recognizer = try Recognizer(at: path, rate: rate)
-        var previous = ""
+    func feed(_ samples: [Int16]) throws -> Heard? {
+        var texts: [String: String] = [:]
+        for (code, recognizer) in recognizers {
+            if let text = try recognizer.feed(samples) { texts[code] = text }
+        }
+        guard texts.values.contains(where: { !$0.isEmpty }) else { return nil }
+        for (code, recognizer) in recognizers where texts[code] == nil { texts[code] = try recognizer.finish() }
+        return Heard(texts: texts)
+    }
+
+    @concurrent static func run(models: URL, rate: Double, audio: AsyncStream<[Int16]>,
+                                receive: @escaping @MainActor @Sendable (Heard) -> Void,
+                                level: @escaping @MainActor @Sendable (Double) -> Void) async throws {
+        let listener = try Listener(models: models, rate: rate)
         for await samples in audio {
             try Task.checkCancellation()
-            let result = try recognizer.feed(samples)
-            guard result.final || result.text != previous else { continue }
-            previous = result.final ? "" : result.text
-            await receive(result)
+            let power = samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(max(1, samples.count))
+            await level(min(1, power.squareRoot() / 5000))
+            if let heard = try listener.feed(samples) { await receive(heard) }
         }
-        try Task.checkCancellation()
-        await receive(try recognizer.finish())
     }
 }
 
@@ -98,8 +130,9 @@ final class Microphone {
     private var continuation: AsyncStream<[Int16]>.Continuation?
     private var worker: Task<Void, Never>?
 
-    func start(language: Language, receive: @escaping @MainActor (Transcript) -> Void,
-               failure: @escaping @MainActor (String) -> Void) {
+    func start(receive: @escaping @MainActor @Sendable (Heard) -> Void,
+               level: @escaping @MainActor @Sendable (Double) -> Void,
+               failure: @escaping @MainActor @Sendable (String) -> Void) {
         cancel()
         worker = Task {
             do {
@@ -110,13 +143,13 @@ final class Microphone {
                 let format = node.outputFormat(forBus: 0)
                 guard format.channelCount > 0, format.sampleRate >= 16_000, format.commonFormat == .pcmFormatFloat32
                 else { throw VoiceError.format }
-                let path = Bundle.main.resourceURL!.appending(path: language.modelName).path
                 let (stream, sink) = AsyncStream<[Int16]>.makeStream(bufferingPolicy: .bufferingNewest(60))
                 continuation = sink
                 engine = capture
                 Self.tap(node, format: format, sink: sink)
                 try capture.start()
-                try await Recognizer.run(path: path, rate: format.sampleRate, audio: stream, receive: receive)
+                try await Listener.run(models: Bundle.main.resourceURL!, rate: format.sampleRate, audio: stream,
+                                       receive: receive, level: level)
             } catch {
                 if !Task.isCancelled {
                     self.cancel()
@@ -138,17 +171,13 @@ final class Microphone {
         }
     }
 
-    func finish() {
+    func cancel() {
+        worker?.cancel()
+        worker = nil
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
         continuation?.finish()
         continuation = nil
-    }
-
-    func cancel() {
-        worker?.cancel()
-        worker = nil
-        finish()
     }
 }

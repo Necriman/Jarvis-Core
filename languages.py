@@ -115,6 +115,15 @@ _ENGLISH = [(re.compile(p), r) for p, r in (
     (r"minimize (?:all|everything)(?: windows)?", "сверни все окна"),
     (r"(?:turn off|switch off|disable|mute) (?:the |your )?mic(?:rophone)?|stop listening", "выключи микрофон"),
     (r"(?:turn on|switch on|enable|unmute) (?:the |your )?mic(?:rophone)?", "включи микрофон"),
+    (r"(?:show |list |what are )?my tasks|(?:show|list) tasks|to do list", "мои задачи"),
+    (r"(?:add|create|new)(?: a)? task(?: to)? (.+)", lambda m: f"добавь задачу {m[1]}"),
+    (r"(?:complete|finish) task (?:number )?(\d+)", lambda m: f"заверши задачу {m[1]}"),
+    (r"remind me in (\d+) (second|minute|hour)s? (?:to |about )?(.+)", lambda m: f"напомни через {m[1]} {_unit(m[2])} {m[3]}"),
+    (r"(?:show |list )?(?:my |active )?(?:timers|reminders)", "мои таймеры"), (r"cancel all timers", "отмени все таймеры"),
+    (r"battery(?: level| status)?|how much battery(?: do i have| is left)?", "сколько заряда"),
+    (r"read (?:my |the )?screen", "прочитай экран"), (r"what(?:'s| is) on my screen", "что на экране"),
+    (r"(?:what(?:'s| is) )?(?:the |today's )?date(?: today)?|what day is it(?: today)?", "какое сегодня число"),
+    (r"brighter|increase (?:the )?brightness", "ярче"), (r"darker|dimmer|decrease (?:the )?brightness", "темнее"),
     (r"(?:find|play|search for) (.+) on youtube", lambda m: f"включи видео {m[1]}"),
     (r"(?:google|search for|search google for) (.+)", lambda m: f"найди в гугле {m[1]}"),
 )]
@@ -131,6 +140,8 @@ _UZBEK = [(re.compile(p), r) for p, r in (
     (r"(\d+) (daqiqa|minut|soat|sekund|soniya)(?:ga|lik)? taymer(?: (?:qo'?y\w*))?|taymer(?:ni)? (\d+) (daqiqa|minut|soat|sekund|soniya)(?:ga)?(?: qo'?y\w*)?",
      lambda m: f"таймер на {m[1] or m[3]} " + {"d": "минут", "m": "минут"}.get((m[2] or m[4])[0], "часов" if (m[2] or m[4]) == "soat" else "секунд")),
     (r"(?:hamma|barcha) (?:oyna|deraza)\w* (?:yig'\w*|yop\w*)", "сверни все окна"),
+    (r"(?:mening )?vazifalarim", "мои задачи"), (r"batareya(?: necha| qancha)?(?: foiz)?", "сколько заряда"),
+    (r"ekranni o'qi\w*", "прочитай экран"), (r"bugun (?:qaysi kun|nechanchi(?: sana)?)", "какое сегодня число"),
     (r"(?:kompyuter|ekran)(?:ni)? (?:qulfla\w*|blokla\w*)", "заблокируй компьютер"),
     (r"skrinshot(?: qil\w*| ol\w*)?|ekranni suratga ol\w*", "сделай скриншот"),
     (r"(.+?) (?:och|ochib ber|oching)", lambda m: f"открой {_thing(_nominative(m[1]))}"),
@@ -140,7 +151,7 @@ _UZBEK = [(re.compile(p), r) for p, r in (
 
 
 def _nominative(name: str) -> str:
-    return re.sub(r"(?<=\w{3})(?:ni|li)$", "", name.strip())
+    return re.sub(r"(?<=\w{3})\s?(?:ni|li)$", "", name.strip())
 
 
 def to_russian(text: str) -> str:

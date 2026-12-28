@@ -1,12 +1,23 @@
-import SwiftUI
 import AVFoundation
+import JarvisUI
 import Observation
+import SwiftUI
 
 struct Message: Identifiable {
     enum Role { case user, assistant, alarm }
     let id = UUID()
+    let time = Date.now
     let role: Role
     let text: String
+    var voice = false
+
+    var author: String {
+        switch role {
+        case .user: "Вы"
+        case .assistant: "Jarvis"
+        case .alarm: "Напоминание"
+        }
+    }
 }
 
 @MainActor @Observable final class Session: NSObject, AVSpeechSynthesizerDelegate {
@@ -14,29 +25,32 @@ struct Message: Identifiable {
     private let mic = Microphone()
     private let speaker = AVSpeechSynthesizer()
     private var timeout: Task<Void, Never>?
-    private var currentTurn = UUID()
-    private var wakeDeadline: Date?
-    private var voiceCommand = false
+    private var micTimer: Task<Void, Never>?
+    private var turn = UUID()
+    private var running = false      // вход микрофона открыт
+    private var checking = false     // служба решает, назвали ли имя
+    private var expecting = false    // следующая фраза — команда, имя не нужно
+    private var spokenCommand = false
     private(set) var messages: [Message] = []
     private(set) var tasks: [String] = []
     private(set) var timers: [Reminder] = []
     private(set) var ready = false
     private(set) var busy = false
-    private(set) var listening = false
-    private(set) var handsFree = false
     private(set) var speaking = false
-    private(set) var partial = ""
     private(set) var disconnected = false
+    private(set) var level = 0.0
+    private(set) var lastTyped: String?
+    private(set) var micOn = UserDefaults.standard.object(forKey: "micOn") as? Bool ?? true
     var draft = ""
     var warning: String?
-    var showPlan = false
-    var language = Language(rawValue: UserDefaults.standard.string(forKey: "language") ?? "") ??
-        (Locale.preferredLanguages.first?.hasPrefix("ru") == true ? .russian : .english) {
-        didSet {
-            UserDefaults.standard.set(language.rawValue, forKey: "language")
-            stopListening()
-            listenIfNeeded()
-        }
+    var language = Language(rawValue: UserDefaults.standard.string(forKey: "mainLanguage") ?? "") ?? .russian {
+        didSet { UserDefaults.standard.set(language.rawValue, forKey: "mainLanguage") }
+    }
+    var voice = UserDefaults.standard.string(forKey: "voice") ?? "" {
+        didSet { UserDefaults.standard.set(voice, forKey: "voice") }
+    }
+    var stillSphere = UserDefaults.standard.bool(forKey: "stillSphere") {
+        didSet { UserDefaults.standard.set(stillSphere, forKey: "stillSphere") }
     }
     var readReplies = UserDefaults.standard.bool(forKey: "readReplies") {
         didSet {
@@ -45,24 +59,33 @@ struct Message: Identifiable {
         }
     }
 
-    var ru: Bool { language == .russian }
-    var available: Bool { ready && !busy }
-    var status: String {
-        if disconnected { return ru ? "Нет связи" : "Disconnected" }
-        if !ready { return ru ? "Запуск" : "Starting" }
-        if busy { return ru ? "Думаю" : "Thinking" }
-        if speaking { return ru ? "Отвечаю" : "Speaking" }
-        if listening {
-            if handsFree && wakeDeadline == nil { return ru ? "Скажите «Джарвис»" : "Say “Jarvis”" }
-            return ru ? "Слушаю" : "Listening"
-        }
-        return ru ? "На связи" : "Ready"
+    var available: Bool { ready && !busy && !checking }
+    var listeningNow: Bool { expecting && running }
+    var title: String {
+        if disconnected { return "Jarvis отключён" }
+        if !ready { return "Подключение…" }
+        if busy { return "Готовлю ответ…" }
+        if speaking { return "Отвечаю" }
+        if listeningNow { return "Слушаю" }
+        return micOn ? "Скажите «Джарвис»" : "Микрофон выключен"
+    }
+    var hint: String {
+        if disconnected || !ready || busy || speaking || listeningNow || micOn { return "" }
+        return "Jarvis не слушает. Команды можно писать."
+    }
+    var sphere: SphereMode {
+        if disconnected { return .off }
+        if busy || !ready { return .thinking }
+        if speaking { return .speaking }
+        if listeningNow { return .listening }
+        return micOn ? .idle : .off
     }
 
     override init() {
         super.init()
         speaker.delegate = self
         engine.receive = { [weak self] event in self?.receive(event) }
+        engine.microphone = { [weak self] value in self?.command(microphone: value) }
     }
 
     func connect() {
@@ -70,11 +93,10 @@ struct Message: Identifiable {
         warning = nil
         disconnected = false
         do { try engine.start() }
-        catch { fail("Couldn’t launch the command service. Reopen the complete Jarvis app.") }
+        catch { fail("Не удалось запустить службу. Откройте Jarvis целиком, как его поставил установщик.") }
     }
 
     func close() {
-        handsFree = false
         stopListening()
         silence()
         engine.stop()
@@ -84,6 +106,7 @@ struct Message: Identifiable {
         close()
         ready = false
         busy = false
+        checking = false
         disconnected = true
         warning = reason
     }
@@ -95,22 +118,25 @@ struct Message: Identifiable {
         switch event.kind {
         case "ready":
             ready = true
+            listenIfNeeded()
+        case "ignored":  // чужой разговор или видео
+            checking = false
+        case "named":    // сказали только имя: дальше команда
+            checking = false
+            expect(seconds: 8)
+        case "heard":
+            checking = false
+            begin(text, voice: true)
         case "reply":
             busy = false
             append(.assistant, text)
-            if readReplies || voiceCommand { speak(text) }
-            else { listenIfNeeded() }
-            voiceCommand = false
+            if readReplies || spokenCommand { speak(text) } else { listenIfNeeded() }
+            spokenCommand = false
         case "alarm":
-            var alert = text
-            if !ru {
-                alert = alert.replacingOccurrences(of: "Время вышло", with: "Time’s up")
-                    .replacingOccurrences(of: "Напоминаю: ", with: "Reminder: ")
-            }
-            append(.alarm, alert)
+            append(.alarm, text)
             NSSound(named: "Glass")?.play()
             NSApp.requestUserAttention(.informationalRequest)
-            if readReplies && !speaking { speak(alert) }
+            if !speaking { speak(text) }
         case "reset":
             busy = false
             messages.removeAll()
@@ -120,27 +146,32 @@ struct Message: Identifiable {
         }
     }
 
-    private func append(_ role: Message.Role, _ text: String) {
-        messages.append(Message(role: role, text: text))
-        if messages.count > 150 { messages.removeFirst() }
+    private func append(_ role: Message.Role, _ text: String, voice: Bool = false) {
+        messages.append(Message(role: role, text: text, voice: voice))
+        if messages.count > 300 { messages.removeFirst() }
     }
 
-    func send(_ value: String, voice: Bool = false) {
-        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard available, !text.isEmpty else { return }
-        guard text.unicodeScalars.count <= 2000 else {
-            warning = ru ? "Максимум 2000 символов." : "Use 2,000 characters or fewer."
-            return
-        }
+    private func begin(_ text: String, voice: Bool) {
         warning = nil
         busy = true
         stopListening()
         silence()
-        voiceCommand = voice
+        spokenCommand = voice
+        append(.user, text, voice: voice)
+    }
+
+    func send(_ value: String) {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard available, !text.isEmpty else { return }
+        guard text.unicodeScalars.count <= 2000 else {
+            warning = "Не больше 2000 символов."
+            return
+        }
+        lastTyped = text
         if value == draft { draft = "" }
-        append(.user, text)
+        begin(text, voice: false)
         do { try engine.send(["text": text]) }
-        catch { fail(error.localizedDescription) }
+        catch { fail("Служба Jarvis остановилась.") }
     }
 
     func clear() {
@@ -149,95 +180,101 @@ struct Message: Identifiable {
         stopListening()
         silence()
         do { try engine.send(["kind": "reset"]) }
-        catch { fail(error.localizedDescription) }
+        catch { fail("Служба Jarvis остановилась.") }
     }
 
-    func toggleWake() {
-        handsFree.toggle()
-        if handsFree {
-            stopListening()
-            listenIfNeeded()
-        } else { stopListening() }
-    }
+    // MARK: Микрофон
 
-    func toggleMic() {
-        if listening {
-            if handsFree {
-                handsFree = false
-                stopListening()
-            } else {
-                mic.finish()
-                setTimeout(seconds: 2)
+    /// Выключенный микрофон закрыт по-настоящему: оранжевая точка macOS гаснет.
+    func setMic(_ on: Bool, returnAfter seconds: Int = 0) {
+        micTimer?.cancel()
+        micOn = on
+        UserDefaults.standard.set(on, forKey: "micOn")
+        if on { listenIfNeeded() } else { stopListening() }
+        if !on, seconds > 0 {
+            micTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                if !Task.isCancelled { self?.setMic(true) }
             }
-        } else if available {
-            silence()
-            startListening()
         }
     }
 
-    func stopListening() {
-        currentTurn = UUID()
+    private func command(microphone value: String) {
+        let parts = value.split(separator: " ")
+        setMic(parts.first == "on", returnAfter: parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
+    }
+
+    /// Кнопка F2: сказать команду без имени.
+    func talk() {
+        guard available else { return }
+        if listeningNow { return interrupt() }
+        silence()
+        if !micOn { setMic(true) }
+        listenIfNeeded()
+        expect(seconds: 10)
+    }
+
+    func interrupt() {
+        silence()
         timeout?.cancel()
-        mic.cancel()
-        partial = ""
-        listening = false
-        wakeDeadline = nil
+        expecting = false
     }
 
-    private func listenIfNeeded() {
-        if handsFree && available && !speaking && !listening { startListening() }
-    }
-
-    private func startListening() {
-        guard !listening else { return }
-        listening = true
-        warning = nil
-        let turn = currentTurn
-        mic.start(language: language) { [weak self] result in
-            guard let self, turn == self.currentTurn else { return }
-            self.receiveSpeech(result)
-        } failure: { [weak self] reason in
-            guard let self, turn == self.currentTurn else { return }
-            self.handsFree = false
-            self.stopListening()
-            self.warning = reason
-        }
-        if !handsFree { setTimeout(seconds: 15) }
-    }
-
-    private func setTimeout(seconds: Int) {
+    private func expect(seconds: Int) {
+        guard running else { return }
+        expecting = true
         timeout?.cancel()
         timeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, let self else { return }
-            if self.handsFree { self.wakeDeadline = nil; self.partial = "" }
-            else {
-                self.stopListening()
-                self.warning = self.ru ? "Не расслышал. Попробуйте ещё раз." : "I didn’t catch that. Try the microphone again."
-            }
+            if !Task.isCancelled { self?.expecting = false }
         }
     }
 
-    private func receiveSpeech(_ result: Transcript) {
-        guard !result.text.isEmpty else { return }
-        let command: String
-        if handsFree, (wakeDeadline ?? .distantPast) < .now {
-            guard let request = result.afterWake else { return }
-            command = request
-        } else { command = result.afterWake ?? result.text }
-        partial = command
-        guard result.final else { return }
-        if command.isEmpty {
-            wakeDeadline = Date.now.addingTimeInterval(8)
-            setTimeout(seconds: 8)
-        } else { send(command, voice: true) }
+    private func stopListening() {
+        turn = UUID()
+        timeout?.cancel()
+        mic.cancel()
+        running = false
+        expecting = false
+        level = 0
     }
+
+    private func listenIfNeeded() {
+        guard micOn, ready, !busy, !speaking, !running else { return }
+        running = true
+        let current = turn
+        mic.start { [weak self] heard in
+            guard let self, current == self.turn else { return }
+            self.receive(heard)
+        } level: { [weak self] value in
+            guard let self, current == self.turn, self.listeningNow else { return }
+            self.level = value
+        } failure: { [weak self] reason in
+            guard let self, current == self.turn else { return }
+            self.setMic(false)
+            self.warning = reason
+        }
+    }
+
+    private func receive(_ heard: Heard) {
+        guard !checking, !busy, heard.worthChecking(expected: expecting) else { return }
+        checking = true
+        var fields = heard.texts
+        fields["kind"] = "voice"
+        fields["main"] = language.rawValue
+        fields["expected"] = expecting ? "yes" : "no"
+        do { try engine.send(fields) }
+        catch { fail("Служба Jarvis остановилась.") }
+    }
+
+    // MARK: Голос
+
+    func preview() { speak("Здравствуйте. Так звучит мой голос.") }
 
     private func speak(_ text: String) {
         stopListening()
         let utterance = AVSpeechUtterance(string: String(text.prefix(1400)))
-        let cyrillic = text.range(of: "[а-яА-ЯёЁ]", options: .regularExpression) != nil
-        utterance.voice = AVSpeechSynthesisVoice(language: cyrillic ? "ru-RU" : "en-US")
+        utterance.voice = AVSpeechSynthesisVoice(identifier: voice) ?? AVSpeechSynthesisVoice(language: "ru-RU")
         speaking = true
         speaker.speak(utterance)
     }

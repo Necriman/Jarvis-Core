@@ -1,0 +1,34 @@
+name: Mac
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: brew install uv
+      - name: Сборка приложения, проверка службы и образ с установщиком
+        run: bash macos/build.sh
+      - name: Общие правила на Mac
+        run: |
+          uv pip install --python dist/venv/bin/python numpy
+          dist/venv/bin/python -m unittest tests.test_actions tests.test_mac tests.test_commands
+      - name: Тесты приложения и распознавание речи
+        run: PYTHON="$PWD/dist/venv/bin/python" bash macos/test-voice.sh
+      - name: Снимки окон
+        run: bash macos/screenshots.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Jarvis-Mac
+          path: |
+            dist/Jarvis-Setup.dmg
+            dist/SHA256SUMS-mac
+            dist/screenshots

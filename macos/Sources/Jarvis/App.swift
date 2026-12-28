@@ -1,3 +1,4 @@
+import JarvisUI
 import SwiftUI
 
 @main struct JarvisApp: App {
@@ -15,228 +16,211 @@ import SwiftUI
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     session.close()
                 }
-                .onDisappear { session.close(); NSApplication.shared.terminate(nil) }
         }
-        .defaultSize(width: 820, height: 620)
+        .defaultSize(width: 960, height: 680)
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Clear Conversation") { session.clear() }
-                    .keyboardShortcut("k")
-                    .disabled(!session.available)
+                Button("Очистить диалог") { session.clear() }.keyboardShortcut("k").disabled(!session.available)
             }
+            CommandMenu("Микрофон") {
+                Button("Говорить") { session.talk() }.keyboardShortcut("m", modifiers: [.command, .shift])
+                Button(session.micOn ? "Выключить микрофон" : "Включить микрофон") { session.setMic(!session.micOn) }
+                    .keyboardShortcut("m", modifiers: [.command, .option])
+            }
+        }
+        // Окно можно закрыть, помощник останется в строке меню, как в трее Windows.
+        MenuBarExtra {
+            TrayMenu(session: session)
+        } label: {
+            Image(systemName: session.micOn ? "waveform" : "mic.slash")
         }
     }
 }
 
+private struct TrayMenu: View {
+    let session: Session
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Открыть Jarvis") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Text(session.title)
+        Divider()
+        Toggle("Микрофон", isOn: Binding(get: { session.micOn }, set: { session.setMic($0) }))
+        if session.speaking { Button("Замолчать") { session.silence() } }
+        Divider()
+        Button("Выключить Jarvis") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+enum Page: String, CaseIterable {
+    case home = "Ассистент", dialog = "Диалог", commands = "Команды", settings = "Настройки"
+}
+
 struct MainView: View {
     @Bindable var session: Session
-    @FocusState private var focused: Bool
-    private var ru: Bool { session.ru }
+    @State private var page = Page.home
+    @State private var mini = false
+    @State private var normalFrame: NSRect?
+    @State private var window: NSWindow?
+    @FocusState private var typing: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if session.messages.isEmpty { welcome }
-            else { conversation }
-            controls
+            Group {
+                switch mini ? .home : page {
+                case .home: home
+                case .dialog: DialogPage(session: session)
+                case .commands: CommandsPage { session.draft = $0; page = .home; typing = true }
+                case .settings: SettingsPage(session: session)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if mini || page == .home || page == .dialog { composer }
         }
-        .padding(.horizontal, 26)
-        .padding(.bottom, 19)
-        .frame(minWidth: 615, minHeight: 525)
-        .foregroundStyle(.white)
-        .background {
-            Color.night.overlay(
-                RadialGradient(colors: [.horizon.opacity(0.135), .clear], center: .init(x: 0.5, y: 0.35),
-                               startRadius: 5, endRadius: 440)
-            ).ignoresSafeArea()
-        }
-        .onAppear { focused = true }
-        .onChange(of: session.ready) { focused = true }
+        .frame(minWidth: mini ? 300 : 720, minHeight: mini ? 380 : 540)
+        .foregroundStyle(Color.ink)
+        .background(Color.surface.ignoresSafeArea())
+        .background(WindowReader { window = $0 })
+        .onAppear { typing = true }
         .onExitCommand {
-            if session.handsFree { session.toggleWake() }
-            session.stopListening()
-            session.silence()
+            if mini { toggleMini() } else if session.speaking || session.listeningNow { session.interrupt() } else { page = .home }
         }
+        .onKeyPress(.init(Character(UnicodeScalar(NSF2FunctionKey)!))) { session.talk(); return .handled }
     }
 
     private var header: some View {
-        HStack(spacing: 16) {
-            Text("JARVIS").font(.system(size: 15, weight: .semibold)).tracking(3.5)
-            HStack(spacing: 6) {
-                Circle().fill(session.disconnected ? Color.orange : Color.ice).frame(width: 6, height: 6)
-                Text(session.status).font(.callout)
-            }.foregroundStyle(Color.ice)
-            Spacer()
-            Picker("Voice language", selection: $session.language) {
-                ForEach(Language.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden().pickerStyle(.segmented).frame(width: 89)
-            .help(ru ? "Язык интерфейса и микрофона" : "Interface and microphone language")
-            icon(session.readReplies ? "speaker.wave.2.fill" : "speaker.slash",
-                 ru ? "Озвучивать текстовые ответы" : "Speak replies to typed commands",
-                 on: session.readReplies) { session.readReplies.toggle() }
-            icon("checklist", ru ? "Задачи и таймеры" : "Tasks and timers", on: session.showPlan) {
-                session.showPlan.toggle()
-            }
-            .popover(isPresented: $session.showPlan, arrowEdge: .bottom) { plan }
-            icon("square.and.pencil", ru ? "Очистить диалог" : "Clear conversation (⌘K)") { session.clear() }
-                .disabled(!session.available || session.messages.isEmpty)
-        }
-        .padding(.vertical, 13)
-    }
-
-    private func icon(_ symbol: String, _ label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 16, weight: .medium))
-                .foregroundStyle(on ? Color.ice : .white.opacity(0.78)).frame(width: 24, height: 26)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label).help(label)
-    }
-
-    private var welcome: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            Orb(active: session.listening || session.busy).frame(maxWidth: 290, maxHeight: 290)
-                .aspectRatio(1, contentMode: .fit)
-            Text(session.listening ? session.status : (ru ? "Чем могу помочь?" : "How can I help?"))
-                .font(.system(size: 30, weight: .medium, design: .rounded))
-            HStack(spacing: 10) {
-                suggestion("clock", ru ? "Который час?" : "What time is it?")
-                suggestion("timer", ru ? "Таймер на 5 минут" : "5 minute timer", command: ru ? nil : "Set a timer for 5 minutes")
-                suggestion("battery.75percent", ru ? "Заряд батареи" : "Battery status")
-            }
-            .padding(.top, 20)
-            Spacer(minLength: 15)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func suggestion(_ symbol: String, _ title: String, command: String? = nil) -> some View {
-        Button { session.send(command ?? title); focused = true } label: {
-            HStack(spacing: 7) {
-                Image(systemName: symbol).foregroundStyle(Color.ice)
-                Text(title).font(.system(size: 13, weight: .medium))
-            }
-            .padding(.horizontal, 13).padding(.vertical, 9)
-            .background(.white.opacity(0.045), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.13)))
-        }
-        .buttonStyle(.plain).disabled(!session.available)
-    }
-
-    private var conversation: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    ForEach(session.messages) { message in
-                        if message.role == .user {
-                            Text(message.text).textSelection(.enabled)
-                                .padding(.horizontal, 16).padding(.vertical, 11)
-                                .background(Color.horizon.opacity(0.23), in: RoundedRectangle(cornerRadius: 18))
-                                .padding(.leading, 60).frame(maxWidth: .infinity, alignment: .trailing)
-                        } else {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: message.role == .alarm ? "bell.fill" : "waveform.circle.fill")
-                                    .font(.title2).foregroundStyle(message.role == .alarm ? .orange : Color.ice)
-                                Text(message.text).textSelection(.enabled).lineSpacing(4).padding(.top, 2)
-                            }.padding(.trailing, 34)
-                        }
+        ZStack {
+            HStack {
+                HStack(spacing: 9) {
+                    BrandMark(size: 25)
+                    Text("Jarvis").font(.system(size: 20, weight: .semibold))
+                    if !mini {
+                        Button { page = .settings } label: { Signature(compact: true) }
+                            .buttonStyle(.plain).padding(.leading, 5).help("Авторы Jarvis")
                     }
-                    if session.busy {
-                        HStack { ProgressView().controlSize(.small); Text(session.status).foregroundStyle(.secondary) }
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 10).padding(.vertical, 20)
-                .font(.system(size: 16))
-            }
-            .onChange(of: session.messages.last?.id, initial: true) { reader.scrollTo("bottom", anchor: .bottom) }
-            .onChange(of: session.busy) { reader.scrollTo("bottom", anchor: .bottom) }
-        }
-    }
-
-    private var controls: some View {
-        VStack(spacing: 12) {
-            if let warning = session.warning {
-                HStack {
-                    Text(warning).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    if session.disconnected { Button("Reconnect") { session.connect() } }
-                    else { icon("xmark", "Dismiss") { session.warning = nil } }
-                }
-            }
-            if !session.partial.isEmpty { Text(session.partial).foregroundStyle(Color.ice).lineLimit(2) }
-            HStack(spacing: 12) {
-                Button { session.toggleMic() } label: {
-                    Image(systemName: session.listening ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 18, weight: .medium)).frame(width: 38, height: 38)
-                        .foregroundStyle(session.listening ? Color.night : Color.ice)
-                        .background(session.listening ? Color.ice : .ice.opacity(0.11), in: Circle())
-                }
-                .buttonStyle(.plain).keyboardShortcut("m", modifiers: [.command, .shift])
-                .disabled(!session.available)
-                .accessibilityLabel(session.listening ? "Stop listening" : "Microphone")
-                .help(ru ? "Микрофон (⇧⌘M)" : "Speak a command (⇧⌘M)")
-                TextField(ru ? "Введите команду…" : "Type a command…", text: $session.draft)
-                    .textFieldStyle(.plain).font(.system(size: 16)).focused($focused)
-                    .onSubmit { session.send(session.draft) }
-                Button { session.send(session.draft); focused = true } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold))
-                        .frame(width: 36, height: 36)
-                        .foregroundStyle(Color.night).background(Color.ice, in: Circle())
-                }
-                .accessibilityLabel(ru ? "Отправить" : "Send command").buttonStyle(.plain)
-                .disabled(!session.available || session.draft.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(10)
-            .background(.white.opacity(0.062), in: RoundedRectangle(cornerRadius: 23))
-            .overlay(RoundedRectangle(cornerRadius: 23).stroke(Color.ice.opacity(focused || session.listening ? 0.46 : 0.21)))
-            HStack(spacing: 8) {
-                Toggle(ru ? "Слушать «Джарвис»" : "Listen for “Jarvis”", isOn: Binding(
-                    get: { session.handsFree }, set: { _ in session.toggleWake() }))
-                    .toggleStyle(.switch).controlSize(.small).disabled(!session.ready)
-                    .help(ru ? "Микрофон остаётся включённым" : "Keeps the microphone on between commands")
-                if session.speaking { Button(ru ? "Стоп" : "Stop speaking") { session.silence() } }
                 Spacer()
-                Button { session.send(ru ? "Помощь" : "Help") } label: {
-                    Label(ru ? "Команды" : "Commands", systemImage: "questionmark.circle")
+                Button { session.setMic(!session.micOn) } label: {
+                    Image(systemName: session.micOn ? "mic" : "mic.slash")
+                        .foregroundStyle(session.micOn ? Color.soft : Color.failure)
                 }
-                .disabled(!session.available).buttonStyle(.plain)
+                .buttonStyle(JarvisButton(.quiet))
+                .help(session.micOn ? "Выключить микрофон" : "Включить микрофон")
+                .accessibilityLabel(session.micOn ? "Выключить микрофон" : "Включить микрофон")
+                Button { toggleMini() } label: {
+                    Label(mini ? "Открыть" : "Мини", systemImage: mini ? "arrow.up.left.and.arrow.down.right" : "pip")
+                }
+                .buttonStyle(JarvisButton(.quiet))
             }
-            .font(.system(size: 12)).foregroundStyle(.white.opacity(0.76)).padding(.horizontal, 7)
-        }
-        .frame(maxWidth: 760)
-    }
-
-    private var plan: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(ru ? "Задачи" : "Tasks").font(.headline)
-                if session.tasks.isEmpty { Text(ru ? "Задач пока нет" : "No tasks yet").foregroundStyle(.secondary) }
-                ForEach(Array(session.tasks.enumerated()), id: \.offset) { index, task in
-                    Button {
-                        session.send(ru ? "Заверши задачу \(index+1)" : "Complete task \(index+1)")
-                    } label: { Label(task, systemImage: "circle").multilineTextAlignment(.leading) }
-                    .buttonStyle(.plain).disabled(!session.available).help(ru ? "Завершить" : "Complete task")
-                }
-                Divider()
-                Text(ru ? "Таймеры" : "Timers").font(.headline)
-                if session.timers.isEmpty { Text(ru ? "Таймеров нет" : "No active timers").foregroundStyle(.secondary) }
-                ForEach(Array(session.timers.enumerated()), id: \.offset) { index, timer in
-                    HStack {
-                        Text(timer.label).lineLimit(2)
-                        Spacer()
-                        Text(timer.date, style: .timer).monospacedDigit()
-                        icon("xmark.circle", "Cancel timer") {
-                            session.send(ru ? "Отмени таймер номер \(index+1)" : "Cancel timer \(index+1)")
-                        }.disabled(!session.available)
+            if !mini {
+                HStack(spacing: 6) {
+                    ForEach(Page.allCases, id: \.self) { tab in
+                        Button { page = tab } label: {
+                            Text(tab.rawValue).font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(tab == page ? Color.ink : Color.muted)
+                                .padding(.horizontal, 12).frame(height: 40)
+                                .overlay(alignment: .bottom) {
+                                    Rectangle().fill(tab == page ? Color.glow : .clear).frame(height: 2).padding(.horizontal, 10)
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(tab == page ? .isSelected : [])
                     }
                 }
-                Text(ru ? "Для сигналов оставьте Jarvis открытым." : "Keep Jarvis open for alerts.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-        }.frame(width: 306, height: 255).preferredColorScheme(.dark)
+            }
+        }
+        .padding(.horizontal, mini ? 16 : 28).padding(.top, mini ? 24 : 26).padding(.bottom, 6)
     }
+
+    private var home: some View {
+        VStack(spacing: 0) {
+            Sphere(mode: session.sphere, level: session.level, still: session.stillSphere)
+                .frame(maxWidth: 420, maxHeight: 420).padding(.vertical, 6)
+            Text(session.title).font(.system(size: mini ? 17 : 24, weight: .semibold)).multilineTextAlignment(.center)
+            Text(session.hint).font(.system(size: 13)).foregroundStyle(Color.muted)
+                .multilineTextAlignment(.center).lineLimit(2).frame(minHeight: 24)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var composer: some View {
+        VStack(spacing: 8) {
+            if let warning = session.warning {
+                HStack(spacing: 10) {
+                    Text(warning).font(.system(size: 12.5)).foregroundStyle(Color.failure)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if session.disconnected { Button("Запустить") { session.connect() }.buttonStyle(JarvisButton(height: 28)) }
+                }
+            } else if page == .dialog, session.busy {
+                Text("Готовлю ответ…").font(.system(size: 12.5)).foregroundStyle(Color.glow)
+            }
+            HStack(spacing: 10) {
+                if !mini { Image(systemName: "keyboard").font(.system(size: 17)).foregroundStyle(Color.muted).padding(.leading, 18) }
+                TextField(mini ? "Команда" : "Введите команду", text: $session.draft)
+                    .textFieldStyle(.plain).font(.system(size: 15.5)).focused($typing)
+                    .padding(.leading, mini ? 16 : 0)
+                    .onSubmit(send)
+                    .onKeyPress(.upArrow) {
+                        guard session.draft.isEmpty, let last = session.lastTyped else { return .ignored }
+                        session.draft = last
+                        return .handled
+                    }
+                Group {
+                    if session.draft.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Button { session.talk() } label: { Label("F2", systemImage: "mic.fill") }
+                            .help("Сказать команду без имени (F2)").accessibilityLabel("Говорить")
+                    } else {
+                        Button(action: send) { Label(mini ? "Ввод" : "Отправить", systemImage: "arrow.up") }
+                    }
+                }
+                .buttonStyle(JarvisButton(.primary, height: 44)).disabled(!session.available).padding(8)
+            }
+            .background(Color.field, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(typing ? Color.glow : Color.border))
+        }
+        .frame(maxWidth: 640)
+        .padding(.horizontal, mini ? 14 : 28).padding(.top, 12).padding(.bottom, mini ? 14 : 28)
+    }
+
+    private func send() {
+        let text = session.draft
+        guard session.available, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        session.send(text)
+        if !mini { page = .dialog }
+        typing = true
+    }
+
+    /// Маленькое окно поверх остальных.
+    private func toggleMini() {
+        mini.toggle()
+        guard let window else { return }
+        window.level = mini ? .floating : .normal
+        if mini {
+            normalFrame = window.frame
+            let top = window.frame.maxY
+            window.setFrame(NSRect(x: window.frame.minX, y: top - 430, width: 344, height: 430), display: true, animate: true)
+        } else if let normalFrame {
+            window.setFrame(normalFrame, display: true, animate: true)
+        }
+    }
+}
+
+/// Доступ к окну AppKit: SwiftUI не умеет держать окно поверх других в macOS 14.
+private struct WindowReader: NSViewRepresentable {
+    let found: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { found(view.window) }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }

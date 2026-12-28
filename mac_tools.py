@@ -102,11 +102,22 @@ def mute(enabled):
 
 
 def laptop_brightness(percent, relative=False):
-    return UNSUPPORTED
+    """Клавиши яркости. Точный уровень встроенного экрана система программам не открывает."""
+    if not relative:
+        return "На Mac яркость меняется ступенями: скажите «ярче» или «темнее»."
+    return host("key", ("brightness_up " if percent > 0 else "brightness_down ") + str(max(1, round(abs(percent) / 6))))
+
+
+SHORTCUTS = {f"ctrl+{n}": f"cmd {n}" for n in range(1, 10)} | {
+    "ctrl+t": "cmd t", "ctrl+w": "cmd w", "ctrl+shift+t": "cmd+shift t", "ctrl+tab": "ctrl tab", "ctrl+shift+tab": "ctrl+shift tab",
+    "alt+left": "cmd [", "alt+right": "cmd ]", "f5": "cmd r", "pagedown": "none pagedown", "pageup": "none pageup",
+    "ctrl+home": "cmd up", "ctrl+end": "cmd down", "ctrl+=": "cmd =", "ctrl+-": "cmd -", "ctrl+0": "cmd 0"}
 
 
 def navigate(combo):
-    return UNSUPPORTED
+    """Вкладки и страницы браузера: сочетания Windows → сочетания Mac."""
+    keys = SHORTCUTS.get(combo.replace(" ", "").lower())
+    return host("shortcut", keys) if keys else UNSUPPORTED
 
 
 def youtube_newest(channel):
@@ -140,6 +151,12 @@ def execute(name, args, last_user_text=""):
         return result if result.startswith("Не удалось") else "Открыл результаты поиска на YouTube."
     if name == "set_volume":
         return host("setVolume", str(int(args["percent"])))
-    if name == "media_key" and args["key"] in ("volume_up", "volume_down"):
-        return change_volume(10 if args["key"] == "volume_up" else -10)
+    if name == "media_key":
+        key = args["key"]
+        if key in ("volume_up", "volume_down"):
+            return change_volume(10 if key == "volume_up" else -10)
+        if key in ("play_pause", "next", "previous"):
+            return host("key", key + " 1")
+    if name == "system_action" and args.get("action") in ("minimize_all", "lock"):
+        return host(args["action"])
     return UNSUPPORTED

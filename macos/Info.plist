@@ -9,12 +9,12 @@
     <key>CFBundleIconFile</key><string>Jarvis.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Jarvis recognizes spoken commands on this Mac. Audio stays on the device.</string>
+    <string>Jarvis слушает команды. Звук обрабатывается на этом Mac и никуда не отправляется.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>

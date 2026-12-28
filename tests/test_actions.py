@@ -1,7 +1,10 @@
 """Действия, которые выбирает локальная Qwen: код не должен верить модели на слово."""
+import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import brain
 import local_actions
 import offline
 import tools
@@ -46,6 +49,19 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(self.ask("хочу посчитать", "open_app", "калькулятор")[1], [("open_app", {"name": "калькулятор"})])
         self.assertEqual(self.ask("I want jazz", "youtube", "jazz")[:2], ("Включаю видео.", [("youtube_play", {"query": "jazz"})]))
         self.assertIn("%D0%BF", self.ask("bugun ob havo qanday", "google", "погода")[1][0][1]["url"])
+
+    def test_foreign_command_goes_the_whole_way(self):
+        """Не только перевод сам по себе, а весь путь: фраза → мозг → действие."""
+        agent = brain.Brain.__new__(brain.Brain)
+        agent._last_reply, agent._talk, agent._awaiting, agent._lock = {}, {}, {}, threading.Lock()
+        agent.pilot = SimpleNamespace(running=threading.Event(), routing=lambda *_: False)
+        agent.daily = brain.daily.Daily()
+        for said, tool in (("open YouTube", "open_url"), ("telegramni och", "open_app"), ("Turn the volume down.", "media_key"),
+                           ("youtube ni och", "open_url"), ("set volume to 30", "set_volume")):
+            self.done.clear()
+            with patch.object(tools, "find_app", return_value=True):
+                agent.ask("voice", said)
+            self.assertEqual([name for name, _ in self.done], [tool], said)
 
     def test_same_answer_about_abilities(self):
         for said in ("Что ты умеешь?", "ты умеешь открывать сайты", "What can you do?"):

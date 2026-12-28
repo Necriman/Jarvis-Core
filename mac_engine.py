@@ -1,50 +1,29 @@
-"""Jarvis Core helper for the macOS app. Newline-delimited JSON on private pipes."""
+"""Служба Jarvis для приложения на Mac. Строки JSON по закрытым каналам, без сети и портов."""
 import json
 import os
 from pathlib import Path
 import re
-import shutil
+import subprocess
 import sys
 import threading
-import time
-from datetime import datetime
-from urllib.parse import urlencode
 
 if __name__ == "__main__":
     os.environ.setdefault("JARVIS_DATA_DIR", str(Path.home() / "Library/Application Support/Jarvis Core"))
 
 import brain
-import config
+import common
 import daily
+import languages
+import local_actions
 import mac_tools as mac
-import offline
+import mic
 import quick
 import timers
+import wake
 
-EN_HELP = ("Try “Open Safari”, “Set a timer for five minutes”, “Add task buy milk”, "
-           "“Remind me in an hour to stretch”, “Battery”, “Volume 30” or “Read my screen”.")
-RU_HELP = ("Например, «Открой калькулятор», «Поставь таймер на пять минут», "
-           "«Добавь задачу купить хлеб», «Мои задачи», «Прочитай экран», «Заряд батареи».")
-UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
-NUMBERS = dict(zip("zero one two three four five six seven eight nine ten eleven twelve thirteen "
-                   "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(), range(21)))
-NUMBERS.update({"a": 1, "an": 1, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60})
-DURATION = r"(\w+) (seconds?|minutes?|hours?|days?)"
-
-
-def number(text):
-    return int(text) if text.isdecimal() and len(text) < 7 else NUMBERS.get(text.lower())
-
-
-def duration(n, unit):
-    return (number(n) or 0) * UNITS[unit.lower().rstrip("s")]
-
-
-def timer_list():
-    items = timers.load()
-    return "\n".join(f"{i}. {datetime.fromtimestamp(t['due']):%a %H:%M:%S}  "
-                     f"{'Timer' if t['text'] == timers.PLAIN else t['text']}"
-                     for i, t in enumerate(items, 1)) or "No active timers."
+CAN_DO = ("Открываю программы, сайты и видео, управляю громкостью, яркостью, музыкой и окнами, ставлю таймеры и напоминания, "
+          "веду список дел, проверяю заряд, делаю снимки и читаю текст с экрана, отвечаю на вопросы. "
+          "Понимаю русский, английский и узбекский.")
 
 
 class MacDaily(daily.Daily):
@@ -53,120 +32,54 @@ class MacDaily(daily.Daily):
             return "Для выключения, перезагрузки или сна используйте меню Apple."
 
 
+def switch_microphone(on, seconds=0):
+    mac.host("microphone", "on" if on else f"off {int(seconds)}")
+    if on:
+        return "Микрофон включён"
+    return f"Микрофон выключен на {common.span(seconds)}" if seconds else (
+        "Микрофон выключен. Включить можно в моём окне или в строке меню")
+
+
+def choose(heard, main="ru"):
+    """Одну фразу слушают сразу три модели Vosk: ru, en и uz. Каждая что-нибудь напишет, даже на чужом языке,
+    поэтому верим той, у которой вышла понятная команда. Вернуть (назвали ли имя, команда)."""
+    texts = {code: " ".join(str(heard.get(code, "")).split()) for code in ("ru", "en", "uz")}
+    found = {code: wake.find_command(texts[code]) for code in ("ru", "en")}
+    stripped = languages.without_uzbek_name(texts["uz"])
+    found["uz"] = stripped if stripped != texts["uz"] else None
+    named = found["ru"] is not None or found["en"] is not None
+    commands = {code: texts[code] if found[code] is None else found[code] for code in texts}
+    if commands["uz"] and languages.is_command(commands["uz"]) and (named or found["uz"] is not None):
+        return True, commands["uz"]
+    if quick.COMMAND.match(quick.clean(commands["ru"])) and (found["ru"] is not None or not named):
+        return named, commands["ru"]
+    for code in ("en", "uz"):
+        if commands[code] and languages.is_command(commands[code]):
+            return named, commands[code]
+    if named and found.get(main) is None:
+        main = "ru" if found["ru"] is not None else "en"
+    return named, commands[main]
+
+
 class MacBrain(brain.Brain):
     def __init__(self):
         super().__init__()
         self.daily = MacDaily()
 
     def ask_mac(self, text):
-        text = re.sub(r"^(?:hey )?(?:jarvis|джарвис|джервис|жарвис|джарвиз)\b[,.!?: ]*", "", text.strip(), flags=re.I)
-        cmd = text.strip(" .,!?:").casefold()
+        named = wake.find_command(text)
+        text = (named if named is not None else text).strip()
+        cmd = quick.clean(text)
         if not cmd:
-            return "Ready. / Слушаю."
-        if cmd in ("repeat", "say that again", "повтори"):
-            return self._last_reply.get("app", "No previous reply. / Пока нет ответа.")
+            return "Слушаю."
         if self.pilot.routing("app", text) or "пилот" in cmd.split():
-            return "Пилот для Windows недоступен на Mac."
-        if daily.ABILITIES.fullmatch(quick.clean(text)):
-            reply = RU_HELP
-        elif re.match("[a-z]", cmd):
-            reply = self.english(text.strip(" .!?"), cmd)
-        else:
-            reply = super().ask("app", text)
-            if reply.startswith("Локальная модель не ответила"):
-                reply = mac.host("chat", text) or reply
-            if reply.startswith("Нет такой быстрой команды"):
-                reply = "Не распознал команду. " + RU_HELP
-        self._last_reply["app"] = reply
+            return "Пилот есть только в версии для Windows."
+        if daily.ABILITIES.fullmatch(cmd) or local_actions.ability(text):
+            return CAN_DO
+        reply = self.ask("app", text)
+        if reply.startswith(("Локальная модель не ответила", "Локальная модель недоступна")):
+            reply = mac.host("chat", text) or "Для разговора нужна Qwen. Её ставит Jarvis Setup, готовые команды работают и без неё."
         return reply
-
-    def english(self, text, cmd):
-        if cmd in ("hi", "hello", "hey", "are you there"):
-            return "Hello. What can I do for you?"
-        if cmd in ("help", "commands", "what can you do"):
-            return EN_HELP
-        if cmd in ("time", "what time is it", "what's the time", "what is the time", "tell me the time"):
-            return datetime.now().strftime("It’s %H:%M.")
-        if cmd in ("date", "today", "what day is it", "what's the date", "what is today's date"):
-            return datetime.now().strftime("%A, %B %d, %Y.")
-        if cmd in ("battery", "battery level", "battery status", "how much battery do i have"):
-            return mac.battery(True)
-        if cmd in ("disk space", "free space", "storage", "mac status"):
-            return f"{shutil.disk_usage(config.BASE_DIR).free // 2**30} GB free."
-        if cmd in ("tasks", "my tasks", "show my tasks", "list tasks", "show tasks", "to do list"):
-            return daily.tasks_text() if daily._tasks() else "No tasks yet."
-        if m := re.fullmatch(r"(?:add|create|new)(?: a)? task(?: to)?[ :]+(.{1,350})", text, re.I):
-            task = m[1].strip()
-            answer = self.daily.handle("app", "добавь задачу " + task)
-            if answer.startswith("Добавил"):
-                return f"Added “{task}”."
-            return "That task is already on your list." if answer.startswith("Такая") else answer
-        if m := re.fullmatch(r"(?:complete|finish|remove|delete) task (?:number )?(\w+)", cmd):
-            n = number(m[1])
-            items = daily._tasks()
-            if not n or n > len(items):
-                return "No task with that number."
-            answer = self.daily.handle("app", f"заверши задачу {n}")
-            return f"Completed “{items[n-1]}”." if answer.startswith("Готово") else answer
-        if m := (re.fullmatch(r"(?:set |start )?(?:a )?timer (?:for )?" + DURATION, cmd)
-                 or re.fullmatch(r"(?:(?:set|start) )?(?:a )?" + DURATION + " timer", cmd)):
-            seconds = duration(*m.groups())
-            if not 0 < seconds <= 366 * 86400:
-                return "Choose a timer between one second and 366 days."
-            timers.add(time.time() + seconds)
-            return f"Timer set for {m[1]} {m[2]}."
-        if m := re.fullmatch("remind me in " + DURATION + r" (?:to )?(.{1,350})", text, re.I):
-            seconds = duration(m[1], m[2])
-            if not 0 < seconds <= 366 * 86400:
-                return "Try “Remind me in 10 minutes to stretch”."
-            timers.add(time.time() + seconds, m[3])
-            return f"I’ll remind you in {m[1]} {m[2]} to {m[3]}."
-        if cmd in ("timers", "my timers", "list timers", "show timers", "reminders", "my reminders"):
-            return timer_list()
-        if m := re.fullmatch(r"(?:stop|cancel|delete) (all )?(?:timers?|reminders?)(?: (?:number )?(\w+))?", cmd):
-            n = number(m[2]) if m[2] else None
-            if m[2] and not n:
-                return "Choose a timer number."
-            result = timers.cancel("все" if m[1] else str(n) if n else "")
-            if result.startswith("Отменил"):
-                return "Cancelled."
-            return timer_list() + ("\nTry “Cancel timer 1”." if timers.load() else "")
-        if cmd in ("read my screen", "read screen", "read the screen"):
-            return mac.read_screen()
-        if cmd in ("take a screenshot", "screenshot", "save screenshot"):
-            return mac.save_screenshot()
-        if cmd in ("list apps", "running apps", "show open apps"):
-            return mac._list_windows()
-        if cmd in ("volume", "what is the volume"):
-            level = mac.host("volume")
-            return f"Volume is {level}%." if level.isdigit() else level
-        if cmd in ("mute", "unmute", "mute volume", "unmute volume"):
-            return mac.mute(cmd.startswith("mute"))
-        if cmd in ("volume up", "volume down", "louder", "quieter"):
-            return mac.change_volume(10 if cmd in ("volume up", "louder") else -10)
-        if m := re.fullmatch(r"(?:set )?(?:the )?volume (?:to )?(\w+)(?: ?%| percent)?", cmd):
-            level = number(m[1])
-            if level is None or level > 100:
-                return "Choose a volume from 0 to 100."
-            return mac.execute("set_volume", {"percent": level})
-        if m := re.fullmatch(r"(?:google|search(?: google)? for) (.+)", cmd):
-            return mac.open_url("google.com/search?" + urlencode({"q": m[1]}))
-        if m := re.fullmatch(r"(open|launch|switch to|hide|quit|close) (.+)", cmd):
-            verb, name = m.groups()
-            if verb == "open":
-                if name in mac.KNOWN_FOLDERS:
-                    return mac.execute("open_path", {"path": name})
-                if site := quick._site(name):
-                    return mac.open_url(site)
-            if app := mac.find_app(name):
-                action = {"hide": "hide", "quit": "quit", "close": "quit"}.get(verb, "open")
-                return mac.host(action, str(app))
-            return f"Couldn’t find “{name}” in Applications."
-        if cmd in ("what's on my screen", "what is on my screen", "describe my screen"):
-            return offline.answer(text, screen=True) or "Screen descriptions need a local vision model in Ollama."
-        return self.local.respond("app", text) or mac.host("chat", text) or (
-            f"For general questions, start Ollama with {config.OLLAMA_MODEL} installed locally. "
-            "Type “help” for built-in commands.")
 
 
 _output = threading.Lock()
@@ -189,10 +102,76 @@ def snapshot(kind, text=""):
     send(kind, text=text, tasks=daily._tasks(), timers=timers.load())
 
 
+# ---------- установка Qwen (вызывает Jarvis Setup) ----------
+
+OLLAMA = ("https://github.com/ollama/ollama/releases/download/v0.40.24/ollama-darwin.tgz",
+          "c80e7b0e96d5ba001f5c3a46c4d9eab36274c8a108c1523d093f68d0550a8eb1", 195073699)
+
+
+def _checked(path):
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest() == OLLAMA[1]
+
+
+def install_qwen():
+    """Скачать Ollama с проверкой суммы и веса Qwen в папку данных. Прогресс — строками JSON."""
+    import tarfile
+    import time
+
+    import config
+    import offline
+
+    folder, part = offline.BIN.parent, offline.BIN.parent.with_name("ollama-darwin.tgz.part")
+    if not offline.BIN.is_file():
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        if not (part.is_file() and _checked(part)):
+            load = subprocess.Popen(["/usr/bin/curl", "--fail", "--location", "--silent", "--retry", "5", "--proto", "=https",
+                                     "--proto-redir", "=https", "--continue-at", "-", "--output", str(part), OLLAMA[0]])
+            while load.poll() is None:
+                size = part.stat().st_size if part.is_file() else 0
+                send("progress", value=str(min(.08, .08 * size / OLLAMA[2])), text="Загружаю Ollama")
+                time.sleep(.5)
+            if not part.is_file() or not _checked(part):
+                if load.returncode == 0:
+                    part.unlink(missing_ok=True)  # скачалось целиком, но не то
+                raise RuntimeError("Ollama не скачалась. Проверьте интернет и запустите установку снова")
+        fresh = folder.with_name("ollama.new")
+        subprocess.run(["/bin/rm", "-rf", str(fresh)], check=True)
+        with tarfile.open(part) as archive:
+            archive.extractall(fresh, filter="data")
+        fresh.rename(folder)
+        part.unlink()
+    if not offline.BIN.is_file():
+        raise RuntimeError("В архиве Ollama нет программы")
+    offline._service()
+    send("progress", value="0.1", text="Загружаю Qwen")
+    try:
+        offline.pull(lambda done: send("progress", value=str(.1 + .9 * done), text="Загружаю Qwen"))
+    finally:
+        offline.stop()
+    send("done", text=config.OLLAMA_MODEL)
+
+
 def main():
+    if sys.argv[1:] == ["--install-qwen"]:
+        try:
+            install_qwen()
+        except Exception as exc:  # noqa: BLE001
+            send("error", text=str(exc) if isinstance(exc, RuntimeError) else f"Qwen не установилась ({type(exc).__name__})")
+            sys.exit(1)
+        return
+    import offline
+
     mac.host = native_action
+    mic.switch = switch_microphone
     assistant = MacBrain()
     snapshot("ready")
+    offline.warmup()
     timers.start(None, lambda text, _: snapshot("alarm", text))
     for line in sys.stdin:
         try:
@@ -201,14 +180,25 @@ def main():
                 assistant.reset("app")
                 snapshot("reset")
                 continue
-            text = message["text"].strip()
+            if message.get("kind") == "voice":
+                named, text = choose(message, message.get("main", "ru"))
+                if message.get("expected") != "yes" and not named:
+                    send("ignored")
+                    continue
+                if not text:
+                    send("named")  # сказали только имя, команда будет следующей фразой
+                    continue
+                send("heard", text=text)
+            else:
+                text = message["text"].strip()
             if not 1 <= len(text) <= 2000:
                 raise ValueError("Invalid input length")
             snapshot("reply", assistant.ask_mac(text))
         except (EOFError, BrokenPipeError):
             break
         except Exception:
-            send("reply", text="Couldn’t finish this command. / Не удалось выполнить команду.")
+            send("reply", text="Не удалось выполнить команду.")
+    offline.stop()
 
 
 if __name__ == "__main__":

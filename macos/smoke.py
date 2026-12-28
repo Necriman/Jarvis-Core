@@ -1,64 +1,87 @@
-"""Exercise the bundled runtime in a clean environment, without using personal data."""
+"""Проверка собранной службы в чистом окружении: без личных данных, сети и Qwen."""
 import json
 import os
 from pathlib import Path
-import select
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
-exe = Path(sys.argv[1]).resolve() / "Contents/Resources/JarvisCore/JarvisCore"
+target = Path(sys.argv[1]).resolve()
+command = [str(target / "Contents/Resources/JarvisCore/JarvisCore")] if target.suffix == ".app" else [sys.executable, *sys.argv[1:]]
 
 
-def receive():
-    assert select.select([child.stdout], [], [], 8)[0], "timeout"
-    return json.loads(child.stdout.readline())
+def start(directory):
+    env = {**({} if os.name != "nt" else os.environ), "PATH": os.environ["PATH"], "HOME": directory, "JARVIS_DATA_DIR": directory,
+           "LANG": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8", "JARVIS_OLLAMA_MODEL": ""}
+    child = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in child.stdout], daemon=True).start()
+    return child, lambda: json.loads(lines.get(timeout=20))
 
 
-def ask(text):
-    child.stdin.write((json.dumps({"text": text}) + "\n").encode())
-    child.stdin.flush()
-    return receive()
+def exchange(child, receive):
+    def ask(text=None, answer=None, **fields):
+        """answer — что вернуло бы приложение на просьбу выполнить действие."""
+        child.stdin.write((json.dumps(fields or {"text": text}) + "\n").encode())
+        child.stdin.flush()
+        seen = []
+        while True:
+            event = receive()
+            seen.append(event)
+            if event["kind"] == "action":
+                child.stdin.write((json.dumps({"kind": "result", "value": answer or ""}) + "\n").encode())
+                child.stdin.flush()
+            elif event["kind"] != "heard":
+                return seen
+    return ask
 
 
-with tempfile.TemporaryDirectory() as directory:
-    env = {"PATH": "/usr/bin:/bin", "HOME": directory, "JARVIS_DATA_DIR": directory, "LANG": "en_US.UTF-8"}
-    for start in range(2):
-        with subprocess.Popen([exe], env=env, cwd=directory, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, bufsize=0) as child:
-            try:
-                initial = receive()
-                assert initial["kind"] == "ready"
-                if not start:
-                    assert not initial["tasks"]
-                    assert "Сейчас" in ask("Джарвис, который час?")["text"]
-                    assert "It’s" in ask("Jarvis what time is it")["text"]
-                    assert ask("Add task Apples")["tasks"] == ["Apples"]
-                    assert ask("Добавь задачу Молоко")["tasks"] == ["Apples", "Молоко"]
-                    assert len(ask("Таймер на пять минут")["timers"]) == 1
-                    assert "недоступен" in ask("Включи пилот")["text"]
-                    assert "Apple" in ask("выключи компьютер, подтверждаю")["text"]
-                else:
-                    assert initial["tasks"] == ["Apples", "Молоко"]
-                    assert len(initial["timers"]) == 1
-                    assert not ask("Cancel all timers")["timers"]
-                    assert ask("Complete task one")["tasks"] == ["Молоко"]
-                    assert not ask("Заверши задачу один")["tasks"]
-                    assert ask("Set a one second timer")["timers"]
-                    assert receive()["kind"] == "alarm"
-                    time.sleep(.1)
-                    assert not ask("Timers")["timers"]
-                    assert ask("Remind me in ten minutes to stretch")["timers"][0]["text"] == "stretch"
-                    assert ask("Open Calculator")["value"].endswith("Calculator.app")
-                    child.stdin.write(b'{"kind":"result","value":"Opened"}\n')
-                    assert receive()["text"] == "Opened"
-                    assert ask("Why is the sky blue?")["action"] == "chat"
-                    child.stdin.write(b'{"kind":"result","value":"Scattering"}\n')
-                    assert receive()["text"] == "Scattering"
-                child.stdin.close()
-                assert child.wait(timeout=5) == 0
-            finally:
-                if child.poll() is None:
-                    child.terminate()
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+    child, receive = start(directory)
+    ask = exchange(child, receive)
+    try:
+        first = receive()
+        assert first["kind"] == "ready" and not first["tasks"], first
+        assert "Сейчас" in ask("Джарвис, который час?")[-1]["text"]
+        assert "Сейчас" in ask("Jarvis what time is it")[-1]["text"]
+        assert "Сейчас" in ask("soat necha bo'ldi")[-1]["text"]
+        assert ask("Добавь задачу Молоко")[-1]["tasks"] == ["Молоко"]
+        assert ask("Add task apples")[-1]["tasks"] == ["Молоко", "apples"]
+        assert len(ask("Таймер на пять минут")[-1]["timers"]) == 1
+        assert "Windows" in ask("Включи пилот")[-1]["text"]
+        assert "Apple" in ask("выключи компьютер, подтверждаю")[-1]["text"]
+        assert "узбекский" in ask("Что ты умеешь?")[-1]["text"]
+        opened = ask("Открой ютуб", "Открываю.")
+        assert opened[0]["action"] == "url" and "youtube.com" in opened[0]["value"], opened
+        assert ask("telegram.org", "")[-1]["kind"] == "reply"
+        quiet = ask("Не слушай час", "OK")
+        assert (quiet[0]["action"], quiet[0]["value"]) == ("microphone", "off 3600") and "час" in quiet[-1]["text"], quiet
+        assert ask("сделай громкость 30", "Громкость 30%.")[0]["action"] == "setVolume"
+        assert ask("поставь на паузу", "Готово.")[0]["value"] == "play_pause 1"
+        voice = dict(kind="voice", main="ru", expected="no")
+        assert ask(ru="говорят не похоже слово на джарвис и он понимает", en="", uz="", **voice)[-1]["kind"] == "ignored"
+        assert ask(ru="джарвис", en="jarvis", uz="jar ves", **voice)[-1]["kind"] == "named"
+        heard = ask(ru="джарвис который час", en="", uz="", **voice)
+        assert heard[0]["text"] == "который час" and "Сейчас" in heard[-1]["text"], heard
+        sky = ask("Почему небо голубое?", "Рассеяние света.")
+        assert sky[0]["action"] == "chat" and sky[-1]["text"] == "Рассеяние света.", sky
+        child.stdin.close()
+        assert child.wait(timeout=10) == 0
+        child, receive = start(directory)
+        ask = exchange(child, receive)
+        again = receive()
+        assert again["tasks"] == ["Молоко", "apples"] and len(again["timers"]) == 1, again
+        assert not ask("Отмени все таймеры")[-1]["timers"]
+        assert ask("Complete task one")[-1]["tasks"] == ["apples"]
+        ask("Таймер на 1 секунду")
+        assert receive()["kind"] == "alarm"
+        child.stdin.close()
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            time.sleep(.3)
 print("Packaged smoke test passed")

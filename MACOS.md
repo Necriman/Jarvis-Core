@@ -1,36 +1,39 @@
-# Jarvis Core for Mac
+# Jarvis Core для Mac
 
-Open **Jarvis.app** in Finder. You can move it to Applications. This build is for Apple silicon and targets macOS 14 or newer. Tested on macOS 27.4. It is signed locally for personal use and has not been notarized by Apple. Python, Vosk, and both recognition models are inside the app.
+Тот же помощник и то же окно, что в Windows: сфера из частиц, вкладки «Ассистент», «Диалог», «Команды», «Настройки», мини-режим, подпись авторов.
 
-## First commands
+Нужен Mac на Apple silicon с macOS 14 или новее.
 
-Type a command and press Return, or click the microphone (⇧⌘M) and speak. Pick **EN** or **RU** first for voice. The first microphone request needs your approval. With **Listen for “Jarvis”** on, say “Jarvis, what time is it?” or “Джарвис, который час?”. The switch starts off. Anyone nearby can give commands while it is on. No audio recordings are saved. Use Escape to stop listening. Voice commands get spoken replies. The speaker button also enables speech for typed commands.
+## Установка
 
-| English | Русский |
-| --- | --- |
-| Open Calculator | Открой калькулятор |
-| Battery status | Заряд батареи |
-| Set a timer for five minutes | Таймер на пять минут |
-| Remind me in an hour to stretch | Напомни через час размяться |
-| Add task buy milk | Добавь задачу купить молоко |
-| My tasks | Мои задачи |
-| Complete task 1 | Заверши задачу один |
-| Read my screen | Прочитай экран |
+1. Откройте `Jarvis-Setup.dmg` и запустите **Jarvis Setup**.
+2. Выберите папку. Переключатель Qwen добавляет диалог и действия без готовой команды, для них нужно около 4 ГБ.
+3. Нажмите **Установить**.
 
-The checklist button shows tasks and timers. Keep the app running for alerts. Closing the window quits the app. Missed alerts appear on the next start. Tasks and timers live in `~/Library/Application Support/Jarvis Core/`. Conversation history stays in memory. Use ⌘K to clear it. No login item or background service is installed.
+Программа не подписана платным сертификатом Apple, поэтому при первом запуске macOS её остановит. Сверьте файл с суммой из `SHA256SUMS-mac`, затем разрешите запуск в «Системные настройки → Конфиденциальность и безопасность → Всё равно открыть».
 
-## Local AI and Mac features
+## Как пользоваться
 
-Basic commands and recognition work offline. General questions try local Ollama on port 11434, then the on-device Apple model on supported Macs with Apple Intelligence available. Apple language support varies. Apple fallback handles one question at a time. For optional Qwen chat and image descriptions, run Ollama with a local `qwen3.5:2b` model. The model is not bundled. You may set `JARVIS_OLLAMA_MODEL` in a local `.env` in the data folder. Remote Ollama models are rejected.
+Скажите «Джарвис» и команду. Язык выбирать не нужно: фразу одновременно слушают русская, английская и узбекская модели. Ответы всегда по-русски.
 
-Reading the main display uses Apple Vision. Screen commands require Screen Recording access. Jarvis excludes its own windows. “Take a screenshot” saves a PNG in Pictures. Opening sites and searches uses your browser. Mac actions include opening, switching, hiding, and requesting a normal quit of named apps, plus audio output controls on supported devices.
+| По-русски | English | O‘zbekcha |
+| --- | --- | --- |
+| Открой телеграм | Open Telegram | Telegramni och |
+| Таймер на пять минут | Set a timer for five minutes | Besh daqiqaga taymer qo‘y |
+| Сделай потише | Turn the volume down | Ovozini pasaytir |
+| Который час? | What time is it? | Soat necha bo‘ldi? |
+| Выключи микрофон | Stop listening | Mikrofonni o‘chir |
 
-The Windows Pilot, speaker enrollment, external dictation, system shutdown, brightness, browser keystrokes, TV control, custom shortcuts and Windows tray overlay are outside this port. The Mac UI uses native speech output and Vosk recognition. The bundled helper communicates over private pipes.
+- **F2** — сказать команду без имени. **⌥⌘M** — выключить или включить микрофон.
+- Закрытое окно не выключает Jarvis: он остаётся в строке меню. Таймеры работают, пока он запущен.
+- Микрофон, запись экрана и «Универсальный доступ» (яркость, пауза, вкладки, блокировка) macOS просит разрешить при первом использовании.
 
-## Rebuild from this checkout
+## Отличия от версии для Windows
 
-Use a Mac with Xcode 26 or later, Swift 6.2 or later and uv. From the repository root run `bash macos/build.sh`. It verifies the speech downloads, creates a dedicated Python environment, builds the Swift executable, packages the helper, signs locally and runs `macos/smoke.py` against `dist/Jarvis.app`. No Windows installer is needed.
+Есть: команды, три языка, диалог, быстрые команды, выбор голоса, мини-режим, выключатель микрофона, чтение экрана, Qwen.
 
-For the optional speech test run `bash macos/test-voice.sh` with the Samantha and Milena voices installed. Set `JARVIS_CHAT_TEST=1` to exercise Apple’s local model. To rerun the original Python tests in the build environment install the test extras with `uv pip install --python dist/venv/bin/python numpy pillow sounddevice num2words vosk==0.3.44`, then run `dist/venv/bin/python -m unittest discover -s tests`. Windows-only integrations are skipped on macOS.
+Пока нет: пилот, диктовка в чужие окна (в macOS есть своя), фильтр голоса хозяина, телевизор, выключение компьютера. Речь разбирают небольшие модели Vosk, а не Whisper, поэтому длинные фразы слышатся хуже, чем в Windows.
 
-Based on Necriman/Jarvis-Core commit `020b324`. To roll back, quit Jarvis and replace the app with the prior build. Keep the data folder for future use.
+## Сборка
+
+Нужны Xcode 26 и uv. Команда `bash macos/build.sh` скачивает модели с проверкой сумм, собирает приложение, проверяет службу и кладёт `dist/Jarvis-Setup.dmg`. Данные лежат в `~/Library/Application Support/Jarvis Core/`.
