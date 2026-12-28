@@ -14,6 +14,7 @@ import config
 import daily
 import dictation
 import events
+import languages
 import mic
 import quick
 import speaker
@@ -128,7 +129,8 @@ def _listen_for_command(stt, listener, tray) -> str | None:
             t0 = time.monotonic()
             command = _strip_leading_wake(stt.transcribe_command(command_audio, save_debug=verified))
         if not verified and named and speaker.plausible(audio):
-            if NEEDS_SURE_VOICE.search(command) and not daily.KEEP_ON.fullmatch(quick.clean(command)):
+            foreign = not re.search(r"[а-яё]", command, re.I) and not languages.is_command(command)
+            if (foreign or NEEDS_SURE_VOICE.search(command)) and not daily.KEEP_ON.fullmatch(quick.clean(command)):
                 listener.result = "speaker_rejected"
                 log.info("Не выполнил: для такой команды нужен уверенно узнанный голос")
                 tray.notice("Повторите ближе к микрофону")

@@ -140,7 +140,7 @@ _UZBEK = [(re.compile(p), r) for p, r in (
 
 
 def _nominative(name: str) -> str:
-    return re.sub(r"(?<=\w{3})(?:ni|li)$", "", name.strip())
+    return re.sub(r"(?<=\w{3})\s?(?:ni|li)$", "", name.strip())
 
 
 def to_russian(text: str) -> str:
