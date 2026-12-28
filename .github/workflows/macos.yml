@@ -2,16 +2,13 @@ name: Mac
 on:
   push:
     branches: [macos]
+    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     timeout-minutes: 45
@@ -24,17 +21,37 @@ jobs:
         run: bash macos/build.sh
       - name: Общие правила на Mac
         run: |
-          uv pip install --python dist/venv/bin/python numpy
+          uv pip install --python dist/venv/bin/python numpy num2words==0.5.14
           dist/venv/bin/python -m unittest tests.test_actions tests.test_mac tests.test_commands
       - name: Тесты приложения и распознавание речи
+        if: ${{ !cancelled() }}
         run: PYTHON="$PWD/dist/venv/bin/python" bash macos/test-voice.sh
       - name: Снимки окон
+        if: ${{ !cancelled() }}
         run: bash macos/screenshots.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Jarvis-${{ matrix.os }}
+          name: Jarvis-Mac
           path: |
             dist/Jarvis-Setup.dmg
             dist/SHA256SUMS-mac
             dist/screenshots
+  # Выпуск с меткой v* получает установщик для Mac прямо отсюда. Права на запись есть только у этого шага.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Jarvis-Mac
+      - name: Добавить установщик к выпуску
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shasum -a 256 -c SHA256SUMS-mac
+          gh release upload "$TAG" Jarvis-Setup.dmg SHA256SUMS-mac --clobber --repo "$GITHUB_REPOSITORY"
