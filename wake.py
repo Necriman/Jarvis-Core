@@ -35,7 +35,7 @@ def clearly_first(text: str) -> bool:
     return bool(word) and _likeness(word[1]) >= 0.8
 
 
-def _is_command(text: str) -> bool:
+def understood(text: str) -> bool:
     import languages
     import quick
 
@@ -50,7 +50,7 @@ def only_name(text: str, heard: str) -> bool:
 
 def named_command(text: str) -> bool:
     """Имя в начале и сразу за ним понятная команда."""
-    return clearly_first(text) and _is_command(find_command(text) or "")
+    return clearly_first(text) and understood(find_command(text) or "")
 
 
 def find_command(text: str) -> str | None:
@@ -62,11 +62,11 @@ def find_command(text: str) -> str | None:
         before, after = text[:m.start()], text[m.end():].lstrip(" ,.!?…—-:;")
         lead = re.findall(r"\w+", re.split(r"[.!?…]+", before)[-1].lower())
         if set(lead) <= _LEAD:
-            if not after and _is_command(before):  # «Закрой телеграм. Джарвис!»
+            if not after and understood(before):  # «Закрой телеграм. Джарвис!»
                 return before.strip(" ,.!?…—-:;")
             return after
-        if not after and _is_command(before):
+        if not after and understood(before):
             return before.strip(" ,.!?…—-:;")
-        if after and _is_command(after):
+        if after and understood(after):
             return after
     return None

@@ -13,7 +13,7 @@ if sys.stdout is None:
     sys.stdout = sys.stderr
 
 import customtkinter as ctk
-import founders
+from PIL import Image
 from desktop_commands import CommandsView, DesktopPreferences
 from desktop_core_view import MODE_ACCENTS, CoreView
 from desktop_history import HistoryView
@@ -63,8 +63,6 @@ class JarvisApp(ctk.CTk, DesktopSession):
         if not app_icon.is_file():
             app_icon = BASE / "jarvis.ico"
         self.app_icon = app_icon
-        if app_icon.is_file():
-            self.iconbitmap(str(app_icon))
 
         self.mode = "starting"
         self.microphone_ready = False
@@ -110,6 +108,7 @@ class JarvisApp(ctk.CTk, DesktopSession):
             self.bind(f"<Control-Key-{index}>", lambda _, p=page: self._select_page(p))
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after_idle(self._dark_title_bar)
+        self.after(300, self._window_icon, app_icon)  # раньше CustomTkinter поставит свой значок
         self.start_session(autostart=autostart)
 
     @staticmethod
@@ -122,10 +121,7 @@ class JarvisApp(ctk.CTk, DesktopSession):
         self.header.grid_columnconfigure((0, 2), weight=1, uniform="edge")
         brand = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
         brand.grid(row=0, column=0, sticky="w")
-        self._label(brand, " Jarvis", 21, INK, True, image=icon("brand", size=26), compound="left").grid(row=0, column=0)
-        self.byline = self._label(brand, "", image=self._picture(founders.pair, 20), cursor="hand2")
-        self.byline.grid(row=0, column=1, padx=(12, 0))
-        self.byline.bind("<Button-1>", lambda _: self._select_page("settings"))
+        self._label(brand, "  Jarvis", 21, INK, True, image=self._tile(30), compound="left").grid(row=0, column=0)
         self.navigation = ctk.CTkFrame(self.header, fg_color=SURFACE, corner_radius=0)
         self.navigation.grid(row=0, column=1)
         self.nav_buttons, self._markers = {}, {}
@@ -365,18 +361,37 @@ class JarvisApp(ctk.CTk, DesktopSession):
 
         authors = ctk.CTkFrame(self.settings, fg_color=SURFACE, corner_radius=0)
         authors.grid(row=7, column=0, pady=(16, 8))
-        for i, (_, name, role, *_colors) in enumerate(founders.PEOPLE):
-            if i:
-                tk.Frame(authors, bg=BORDER, width=1).grid(row=0, column=2, rowspan=2, sticky="ns", padx=26, pady=5)
-            side = 3 * i
-            self._label(authors, "", image=self._picture(founders.coin, 34, i)).grid(row=0, column=side, rowspan=2, padx=(0, 11))
-            self._label(authors, name, 14, INK, True, height=20).grid(row=0, column=side+1, sticky="sw")
-            self._label(authors, role, 12, MUTED, height=17).grid(row=1, column=side+1, sticky="nw")
+        authors.grid_columnconfigure((0, 2), weight=1, uniform="author")
+        self._label(authors, "", image=self._tile(42)).grid(row=0, column=1, rowspan=2, padx=18)
+        for column, name, role, side in ((0, "@tonnelbusiness", "Founder", "e"), (2, "@ibodullosafarovv", "Co-founder", "w")):
+            self._label(authors, name, 14, INK, True, height=20).grid(row=0, column=column, sticky="s"+side)
+            self._label(authors, role, 12, MUTED, height=17).grid(row=1, column=column, sticky="n"+side)
 
-    @staticmethod
-    def _picture(draw, height, *args):
-        image = draw(*args, height*4)
-        return ctk.CTkImage(image, size=(round(image.width/4), height))
+    def _tile(self, side):
+        """Значок Jarvis ровно в пикселях экрана: без растягивания он остаётся чётким."""
+        pixels = round(side*self._get_window_scaling())
+        with Image.open(self.app_icon) as picture:
+            size = min((s for s in picture.info["sizes"] if s[0] >= pixels), default=(256, 256))
+            picture.size = size
+            image = picture.convert("RGBA")
+        return ctk.CTkImage(image, size=(side, side))
+
+    def _window_icon(self, path):
+        """Tk отдаёт Windows значок под Alt+Tab, а панель задач его ужимает. Даём ей рисунок в её размере."""
+        if not path.is_file():
+            return
+        self.iconbitmap(str(path))
+        if sys.platform != "win32":
+            return
+        user32 = ctypes.windll.user32
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.LoadImageW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint)
+        user32.SendMessageW.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p)
+        side = round(24*self._get_window_scaling())
+        picture = user32.LoadImageW(None, str(path), 1, side, side, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+        if picture:
+            self.update_idletasks()
+            user32.SendMessageW(user32.GetParent(self.winfo_id()), 0x80, 1, picture)  # WM_SETICON, ICON_BIG
 
     def _speaker_dialog(self):
         if not self._session_ready():
@@ -459,11 +474,6 @@ class JarvisApp(ctk.CTk, DesktopSession):
         if self.inspecting:
             return
         width = round(physical_width / self.header._get_widget_scaling())
-        # В узком окне подпись у логотипа не помещается рядом с вкладками
-        if self.compact or width < 810:
-            self.byline.grid_remove()
-        else:
-            self.byline.grid()
         gutter = 14 if self.compact else max(30, (width-680)//2)
         if self._gutter == gutter:
             return
@@ -690,9 +700,7 @@ class JarvisApp(ctk.CTk, DesktopSession):
         """Перечёркнутый микрофон в окне и на панели задач."""
         self.mic_off = off
         self.mic_switch.configure(image=self.mic_icons[off])
-        picture = self.app_icon.with_name("Jarvis-off.ico") if off else self.app_icon
-        if picture.is_file():
-            self.iconbitmap(str(picture))
+        self._window_icon(self.app_icon.with_name("Jarvis-off.ico") if off else self.app_icon)
         self._render_status()
 
     def on_dictation(self, active):

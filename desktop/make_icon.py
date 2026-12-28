@@ -8,7 +8,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
-SIZES = (16, 20, 24, 30, 32, 36, 40, 42, 48, 60, 64, 72, 96, 128, 256)  # 30, 36, 42 — панель задач при 125–175 %
+# панель задач, рабочий стол и меню «Пуск» при 100–200 %: чужой размер Windows растягивает, и значок мутнеет
+SIZES = (16, 20, 24, 28, 30, 32, 36, 40, 42, 44, 48, 52, 56, 60, 64, 72, 80, 96, 120, 128, 144, 192, 256)
 BARS = ((.42, .70), (.22, .86), (.14, .78), (.34, .62))  # верх и низ полосок логотипа
 
 
@@ -20,6 +21,19 @@ def _gradient(size, top, bottom):
     return strip.resize((size, size))
 
 
+def _glow(size, center, radius, color, strength):
+    """Мягкое пятно света."""
+    k = min(size, 64)
+    spot = Image.new("L", (k, k))
+    for y in range(k):
+        for x in range(k):
+            d = (((x + .5) / k - center[0]) ** 2 + ((y + .5) / k - center[1]) ** 2) ** .5 / radius
+            spot.putpixel((x, y), round(255 * strength * max(0, 1 - d) ** 2))
+    layer = Image.new("RGBA", (size, size), (*color, 0))
+    layer.putalpha(spot.resize((size, size), Image.Resampling.BICUBIC))
+    return layer
+
+
 def _mask(size, box, radius):
     k = 8
     big = Image.new("L", (size * k, size * k))
@@ -29,16 +43,19 @@ def _mask(size, box, radius):
 
 def draw(size, off=False):
     image = Image.new("RGBA", (size, size))
-    corner = size * .235
-    image.paste(_gradient(size, (88, 150, 255), (30, 64, 150)), mask=_mask(size, (0, 0, size, size), corner))  # светлый кант
-    edge = 1 if size < 64 else size / 64
-    image.paste(_gradient(size, (30, 48, 92), (8, 11, 20)), mask=_mask(size, (edge, edge, size - edge, size - edge), corner - edge))
-    width = max(2, round(size * .125))
-    gap = max(1, round(size * .07))
+    corner = size * .27
+    image.paste(_gradient(size, (126, 190, 255), (112, 78, 235)), mask=_mask(size, (0, 0, size, size), corner))  # кант
+    edge = max(1, round(size / 42))
+    tile = _gradient(size, (30, 44, 88), (13, 14, 32)).convert("RGBA")
+    tile.alpha_composite(_glow(size, (.5, .52), .62, (70, 130, 255), 0 if off else .62))  # свет за полосками
+    tile.alpha_composite(_glow(size, (.95, 1), .75, (132, 84, 255), 0 if off else .5))
+    image.paste(tile, mask=_mask(size, (edge, edge, size - edge, size - edge), corner - edge))
+    width = max(2, round(size * .115))
+    gap = max(1, round(size * .075))
     left = size - 4 * width - 3 * gap
     left = left // 2 if left % 2 == 0 else left / 2  # половина пикселя лучше, чем сдвиг логотипа вбок
     left = round(left)
-    colors = ((150, 160, 178), (104, 113, 130)) if off else ((255, 255, 255), (158, 205, 255))
+    colors = ((150, 160, 178), (104, 113, 130)) if off else ((255, 255, 255), (188, 214, 255))
     paint = _gradient(size, *colors)
     for i, (top, bottom) in enumerate(BARS):
         x = left + i * (width + gap)

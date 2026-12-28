@@ -172,11 +172,13 @@ NAVIGATION = {
 }
 KEY_FOR_PHRASE = {phrase: key for key, phrases in NAVIGATION.items() for phrase in phrases}
 GREETINGS = {
-    "привет": "Здравствуйте.", "здравствуй": "Здравствуйте.", "добрый вечер": "Добрый вечер.",
-    "добрый день": "Добрый день.", "как дела": "Всё в порядке.", "как ты": "На связи.",
+    "привет": "Здравствуйте. Чем помочь?", "здравствуй": "Здравствуйте. Чем помочь?",
+    "здравствуйте": "Здравствуйте. Чем помочь?", "добрый вечер": "Добрый вечер. Чем помочь?",
+    "добрый день": "Добрый день. Чем помочь?", "как дела": "Всё в порядке.", "как ты": "На связи.",
     "ты здесь": "На связи.", "ты тут": "На связи.", "ты на связи": "На связи.",
     "спасибо": "Пожалуйста.", "спокойной ночи": "Спокойной ночи.",
 }
+FAREWELLS = {"спасибо", "спокойной ночи"}
 
 RULES = [(re.compile(pattern), plan) for pattern, plan in (
     # телевизор
@@ -382,6 +384,9 @@ def _run_plans(plans: list) -> str | None:
                 return result
         replies.append(reply if reply is not None else str(result))
     replies = list(dict.fromkeys(replies))
+    if len(replies) == 1 and replies[0].endswith("?"):
+        hello, _, question = replies[0].rpartition(". ")
+        return f"{hello}, {config.USER_TITLE}. {question}" if hello else replies[0]
     if len(replies) == 1:
         return f"{replies[0].rstrip('.')}, {config.USER_TITLE}."
     if "Пишу." in replies:  # «открой … и пиши» — говорим коротко и начинаем диктовку

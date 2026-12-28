@@ -8,10 +8,10 @@ $archive = Join-Path $dist 'payload.zip'
 $files = @(
     'README.md','api.py','app.pyw','brain.py','common.py','config.py','daily.py','desktop/Jarvis.ico','desktop/Jarvis-off.ico',
     'desktop/Launcher.cs','desktop/build.ps1','desktop_commands.py','desktop_core_view.py','desktop_history.py',
-    'desktop_overlay.py','desktop_session.py','desktop_theme.py','dictation.py','events.py','founders.py','jarvis.ico','languages.py','listener.py',
+    'desktop_overlay.py','desktop_session.py','desktop_theme.py','dictation.py','events.py','jarvis.ico','languages.py','listener.py',
     'local_actions.py','main.py','mat_voice.py','mic.py','offline.py','pilot.py','pilot_windows.py','power.py','presence.py','quick.py',
     'requirements.txt','room_check.pyw','samsung_tv.py','screen_reader.py','setup.ps1','setup_mat.ps1',
-    'setup_offline.ps1','speaker.py','speech.py','timers.py','tools.py','tray.py','tray_orb.py','volume.py','wake.py','when.py'
+    'setup_offline.ps1','speaker.py','speech.py','talk.py','timers.py','tools.py','tray.py','tray_orb.py','volume.py','wake.py','when.py'
 )
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
@@ -27,7 +27,7 @@ try {
     } finally { $zip.Dispose() }
 } finally { $stream.Dispose() }
 $file = Join-Path $dist 'Jarvis-Setup.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll "/resource:$archive,payload.zip" "/win32icon:$root\desktop\Jarvis.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/out:$file" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\Style.cs"
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll "/resource:$archive,payload.zip" "/resource:$root\desktop\Jarvis.ico,Jarvis.ico" "/win32icon:$root\desktop\Jarvis.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/out:$file" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\Style.cs"
 if ($LASTEXITCODE) { throw 'Installer compilation failed' }
 (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() + '  Jarvis-Setup.exe' | Set-Content (Join-Path $dist 'SHA256SUMS') -Encoding ascii
 Get-Item -LiteralPath $file

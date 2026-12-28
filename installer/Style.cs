@@ -58,20 +58,47 @@ internal static class Theme
     }
 }
 
+// Значок Jarvis ровно в пикселях экрана: берётся ближайший больший рисунок из файла значка.
 internal sealed class Brand : Control
 {
+    static readonly byte[] file = Read();
     public Brand() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer,true); }
+
+    static byte[] Read()
+    {
+        using (var stream = typeof(Brand).Assembly.GetManifestResourceStream("Jarvis.ico"))
+        using (var copy = new System.IO.MemoryStream()) { stream.CopyTo(copy); return copy.ToArray(); }
+    }
+
+    static Image Tile(int side)
+    {
+        int best = -1, bestSize = 0;
+        for (int i = 0; i < BitConverter.ToUInt16(file,4); i++)
+        {
+            int at = 6+16*i, size = file[at] == 0 ? 256 : file[at];
+            if (best < 0 || (size >= side && (bestSize < side || size < bestSize))) { best = at; bestSize = size; }
+        }
+        return Image.FromStream(new System.IO.MemoryStream(file,BitConverter.ToInt32(file,best+12),BitConverter.ToInt32(file,best+8)));
+    }
+
+    public static void Draw(Graphics g, Rectangle place)
+    {
+        using (var tile = Tile(place.Height))
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(tile,place);
+        }
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.Clear(Theme.Surface);
-        float k = Height/24f;
-        foreach (var b in new[] {new[] {1.2f,9f,16f}, new[] {7.2f,4f,21f}, new[] {13.2f,1f,18f}, new[] {19.2f,6f,13f}})
-            Theme.Fill(e.Graphics,new RectangleF(b[0]*k,b[1]*k,3.6f*k,(b[2]-b[1])*k),2*k,Theme.Ink,Theme.Ink,0);
+        Draw(e.Graphics,ClientRectangle);
     }
 }
 
-// Подпись авторов: кольцо с инициалом, ник и роль.
+// Подпись авторов: ники и роли по сторонам от тонкой черты.
 internal sealed class Founders : Control
 {
     public Founders() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer,true); }
@@ -80,31 +107,23 @@ internal sealed class Founders : Control
     {
         var g = e.Graphics;
         g.Clear(Theme.Surface);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-        float k = Height/38f;
-        Person(g,k,0,"T","@tonnelbusiness","Founder",Color.FromArgb(120,190,255),Color.FromArgb(58,92,235));
-        using (var line = new Pen(Theme.Border,1)) g.DrawLine(line,164*k,7*k,164*k,31*k);
-        Person(g,k,182*k,"I","@ibodullosafarovv","Co-founder",Color.FromArgb(190,160,255),Color.FromArgb(112,70,225));
+        float k = Height/38f, right = Width-128*k;
+        Person(g,k,right-14*k,"@tonnelbusiness","Founder",StringAlignment.Far);
+        using (var line = new Pen(Theme.Border,1)) g.DrawLine(line,right,7*k,right,31*k);
+        Person(g,k,right+14*k,"@ibodullosafarovv","Co-founder",StringAlignment.Near);
     }
 
-    static void Person(Graphics g, float k, float x, string letter, string name, string role, Color light, Color dark)
+    static void Person(Graphics g, float k, float x, string name, string role, StringAlignment side)
     {
-        var ring = new RectangleF(x+1,4*k,30*k,30*k);
-        using (var brush = new LinearGradientBrush(ring,light,dark,55f)) g.FillEllipse(brush,ring);
-        ring.Inflate(-1.9f*k,-1.9f*k);
-        var inside = Color.FromArgb((10*72+dark.R*28)/100,(12*72+dark.G*28)/100,(15*72+dark.B*28)/100);
-        using (var brush = new SolidBrush(inside)) g.FillEllipse(brush,ring);
-        using (var big = new Font("Segoe UI Semibold",14.5f*k,GraphicsUnit.Pixel))
         using (var medium = new Font("Segoe UI Semibold",12f*k,GraphicsUnit.Pixel))
         using (var small = new Font("Segoe UI",10.5f*k,GraphicsUnit.Pixel))
         using (var ink = new SolidBrush(Theme.Ink))
         using (var muted = new SolidBrush(Theme.Muted))
-        using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        using (var format = new StringFormat(StringFormat.GenericTypographic) { Alignment = side })
         {
-            g.DrawString(letter,big,ink,ring,center);
-            g.DrawString(name,medium,ink,x+36*k,3*k);
-            g.DrawString(role,small,muted,x+36*k,18*k);
+            g.DrawString(name,medium,ink,x,3*k,format);
+            g.DrawString(role,small,muted,x,19*k,format);
         }
     }
 }

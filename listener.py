@@ -45,6 +45,7 @@ class Listener:
     _loud_frames = 0
     is_muted = on_outage = None
     off = staticmethod(lambda: False)  # выключен ли микрофон (mic.py)
+    followup_sure = False  # продолжение без имени сказал точно хозяин
     hearing = False  # имя услышано, фраза ещё записывается
     wake_head = b""  # звук, в котором послышалось имя
 
@@ -520,7 +521,9 @@ class Listener:
     def record_followup(self, wait_sec: float = 6.0, silence_sec: float = 1.6, max_sec: float = 90) -> bytes | None:
         """Ответ без слова-триггера (когда Джарвис задал вопрос). None, если человек молчит."""
         audio = self._record(already_speaking=False, silence_sec=silence_sec, max_sec=max_sec, wait_sec=wait_sec)
-        return audio if audio and speaker.accepts(audio) else None
+        self.followup_sure = bool(audio) and speaker.accepts(audio)
+        # короткое «да» или «открой ютуб» узнаётся хуже длинной фразы; опасное по такому голосу не выполняется
+        return audio if self.followup_sure or audio and speaker.plausible(audio) else None
 
     def _record(self, already_speaking: bool, silence_sec: float, max_sec: float,
                 wait_sec: float = 6.0, quiet_frames: int = 0) -> bytes | None:
