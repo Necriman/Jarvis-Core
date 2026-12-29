@@ -297,6 +297,8 @@ def voice_loop(brain, stt, tts, listener) -> None:
                 command = ""
             talking = talking or own_question
             log.info("Ответ пользователя: %r", command)
+        # Следующее обращение по имени уже не является ответом на вопрос о черновике.
+        brain.links.cancel("voice")
         listener.flush()
 
 

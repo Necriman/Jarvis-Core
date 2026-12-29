@@ -36,7 +36,7 @@ class TalkTests(unittest.TestCase):
             greeting = quick.GREETINGS.get(quick.clean(command))
             return greeting or (replies or {}).get(command, "Открываю."), False
 
-        brain = SimpleNamespace(cancel=Mock(), pilot=SimpleNamespace(active=lambda: False))
+        brain = SimpleNamespace(links=Mock(), cancel=Mock(), pilot=SimpleNamespace(active=lambda: False))
         first_command = iter([first])
 
         def wait(*_):
@@ -51,6 +51,7 @@ class TalkTests(unittest.TestCase):
                 patch.object(config, "SPEAKER_PROFILE", Mock(exists=lambda: profile)), patch("tray.set_state"):
             with self.assertRaises(Stop):
                 main.voice_loop(brain, stt, tts, ears)
+        brain.links.cancel.assert_called_with("voice")
         self.listened = ears.record_followup.call_count
         return asked, said
 

@@ -116,7 +116,9 @@ class RemoteTests(unittest.TestCase):
                 self.assertEqual(self.call(cmd), "ok")
                 write.assert_called_with("Открой YouTube!")
             self.assertIn("Какой текст", self.call("Напиши в клауде"))
-            self.assertIn("Какой текст", self.brain.ask("voice", "Введи в Claude"))
+            question = self.brain.ask("voice", "Введи в Claude")
+            self.assertIn("Какой текст", question)
+            self.assertTrue(question.endswith("?"))
             self.assertEqual(self.call("выключи компьютер"), "ok")
             self.assertIn("Отменил", self.brain.ask("voice", "отмена"))
             fast.assert_not_called()
@@ -134,9 +136,13 @@ class RemoteTests(unittest.TestCase):
             self.brain.local.respond.assert_not_called()
 
     def test_brief_is_local_and_never_an_action(self):
-        with patch("offline.answer", return_value="Итоги") as answer, patch.object(quick, "try_handle") as fast:
-            self.assertEqual(self.call("/brief Открой браузер. Напомни позвонить."), "Итоги")
-            self.assertIn("Напомни позвонить", answer.call_args.args[0])
+        with patch("offline.pilot_step", return_value={"keep": [3, 5, 42, -1, 3]}) as pick, patch.object(quick, "try_handle") as fast:
+            short = self.call("/brief Маша подготовит отчёт к пятнице. Решили оставить дизайн.")
+            self.assertIn("Маша подготовит отчёт к пятнице.", short)
+            self.assertIn("Решили оставить дизайн.", short)
+            pick.assert_not_called()
+            long = self.call("/brief Привет. Как дела? Открой браузер. Пока. Напомни позвонить.")
+            self.assertEqual(long, "Итоги встречи\n• Открой браузер.\n• Напомни позвонить.")
             fast.assert_not_called()
 
     def test_time_can_be_requested_while_busy(self):

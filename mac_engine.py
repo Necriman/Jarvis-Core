@@ -54,7 +54,7 @@ class Conversation:
             return talk.goodbye(text), False
         self.talking = self.talking or self.own_question
         started = time.monotonic()
-        reply = brain.ask_mac(text)
+        reply = brain.ask_mac(text, channel="voice")
         more, question = talk.after_reply(reply, text, self.talking, self.offered, time.monotonic() - started)
         if reply.startswith("Микрофон выключен"):
             more, question = False, ""
@@ -98,7 +98,7 @@ class MacBrain(brain.Brain):
         super().__init__()
         self.daily = MacDaily()
 
-    def ask_mac(self, text):
+    def ask_mac(self, text, channel="app"):
         named = wake.find_command(text)
         text = (named if named is not None else text).strip()
         cmd = quick.clean(text)
@@ -108,7 +108,7 @@ class MacBrain(brain.Brain):
             return "Пилот есть только в версии для Windows."
         if daily.ABILITIES.fullmatch(cmd) or local_actions.ability(text):
             return CAN_DO
-        reply = self.ask("app", text)
+        reply = self.ask(channel, text)
         if reply.startswith(("Локальная модель не ответила", "Локальная модель недоступна")):
             reply = mac.host("chat", text) or "Для разговора нужна Qwen. Её ставит Jarvis Setup, готовые команды работают и без неё."
         return reply
@@ -265,6 +265,7 @@ def dispatch(assistant):
             listen = False
             if message.get("kind") == "reset":
                 assistant.reset("app")
+                assistant.reset("voice")
                 snapshot("reset")
                 continue
             if message.get("kind") == "voice":
@@ -274,6 +275,7 @@ def dispatch(assistant):
                     send("ignored")
                     continue
                 if expected != "talk":
+                    assistant.links.cancel("voice")
                     chat = Conversation()
                 if not text:
                     send("named")  # сказали только имя, команда будет следующей фразой
