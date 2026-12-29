@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreAudio
 import ScreenCaptureKit
 import Vision
@@ -10,6 +11,43 @@ enum Desktop {
         let running = workspace.runningApplications.filter { $0.activationPolicy == .regular }
         func failure(_ reason: String) -> String { "Не удалось выполнить: " + reason }
         switch action {
+        case "claudeDraft":
+            let hint = "Откройте приложение Claude, нажмите в пустое поле сообщения и повторите команду."
+            guard AXIsProcessTrusted() else {
+                return "Разрешите Jarvis универсальный доступ в настройках конфиденциальности Mac."
+            }
+            let id = "com.anthropic.claudefordesktop"
+            if !running.contains(where: { $0.bundleIdentifier == id }),
+               let url = workspace.urlForApplication(withBundleIdentifier: id) {
+                _ = try? await workspace.openApplication(at: url, configuration: .init())
+            }
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first,
+                  app.isActive || app.activate(options: []) else { return hint }
+            let window = AXUIElementCreateApplication(app.processIdentifier)
+            func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+                var item: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(element, name as CFString, &item) == .success else { return nil }
+                return item
+            }
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard app.isActive, let raw = attribute(window, kAXFocusedUIElementAttribute),
+                      CFGetTypeID(raw) == AXUIElementGetTypeID() else { continue }
+                let field = raw as! AXUIElement
+                guard let role = attribute(field, kAXRoleAttribute) as? String,
+                      role == kAXTextAreaRole || (role == kAXTextFieldRole &&
+                        ((attribute(field, "AXDOMClassList") as? [String]) ?? []).contains("ProseMirror")),
+                      (attribute(field, kAXSubroleAttribute) as? String) != kAXSecureTextFieldSubrole,
+                      let current = attribute(field, kAXValueAttribute) as? String, current.isEmpty,
+                      app.isActive, attribute(field, kAXFocusedAttribute) as? Bool == true else { continue }
+                guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, value as CFString) == .success
+                else { return hint }
+                try? await Task.sleep(for: .milliseconds(150))
+                return (attribute(field, kAXValueAttribute) as? String) == value
+                    ? "Черновик в Claude готов. Проверьте его и отправьте сами."
+                    : "Не удалось проверить ввод. Проверьте черновик в Claude, прежде чем повторить."
+            }
+            return hint
         case "chat":
             if #available(macOS 26, *), case .available = SystemLanguageModel.default.availability {
                 do {

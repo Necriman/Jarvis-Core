@@ -1,5 +1,7 @@
 """Служба Jarvis для приложения на Mac. Строки JSON по закрытым каналам, без сети и портов."""
 import json
+import queue
+from concurrent.futures import Future
 import os
 from pathlib import Path
 import re
@@ -19,6 +21,7 @@ import local_actions
 import mac_tools as mac
 import mic
 import quick
+import personal_bot
 import talk
 import timers
 import wake
@@ -112,6 +115,20 @@ class MacBrain(brain.Brain):
 
 
 _output = threading.Lock()
+_inbox = queue.Queue()
+_results = queue.Queue()
+
+
+def enqueue(channel, text, stop):
+    result = Future()
+    _inbox.put((result, channel, text, stop))
+    try:
+        return result.result(timeout=5)
+    except TimeoutError:
+        if result.cancel():
+            return "Jarvis занят другой командой. Повторите запрос."
+        return result.result()
+
 
 
 def send(kind, **payload):
@@ -121,7 +138,9 @@ def send(kind, **payload):
 
 def native_action(action, value=""):
     send("action", action=action, value=value)
-    response = json.loads(input())
+    response = _results.get()
+    if response is None:
+        raise EOFError()
     if response.get("kind") != "result":
         raise ValueError("Expected action result")
     return response["value"]
@@ -202,11 +221,48 @@ def main():
     snapshot("ready")
     offline.warmup()
     timers.start(None, lambda text, _: snapshot("alarm", text))
-    chat = Conversation()
+    from mac_voice import recognize
+    bot = personal_bot.Bot(enqueue, recognize)
+    if os.getenv("JARVIS_SKIP_BOT_RESTORE") != "1":
+        threading.Thread(target=bot.restore, daemon=True).start()
+    worker = threading.Thread(target=dispatch, args=(assistant,), daemon=True)
+    worker.start()
     for line in sys.stdin:
         try:
-            listen = False
             message = json.loads(line)
+            if message.get("kind") == "result":
+                _results.put(message)
+            elif message.get("kind") == "bot":
+                threading.Thread(target=manage_bot, args=(bot, message), daemon=True).start()
+            else:
+                _inbox.put(message)
+        except (ValueError, AttributeError):
+            send("error", text="Ошибка связи со службой.")
+    _results.put(None)
+    _inbox.put(None)
+    worker.join(timeout=1)
+    offline.stop()
+
+
+def manage_bot(bot, message):
+    result = bot.manage(message.get("action"), message.get("value", ""))
+    send("bot", text=result["text"])
+
+
+def dispatch(assistant):
+    chat = Conversation()
+    while (message := _inbox.get()) is not None:
+        if isinstance(message, tuple):
+            result, channel, text, stop = message
+            if result.set_running_or_notify_cancel():
+                try:
+                    result.set_result(personal_bot.command(assistant, channel, text, stop))
+                except Exception as exc:
+                    result.set_exception(exc)
+                snapshot("sync")
+            continue
+        try:
+            listen = False
             if message.get("kind") == "reset":
                 assistant.reset("app")
                 snapshot("reset")
@@ -238,7 +294,6 @@ def main():
             break
         except Exception:
             send("reply", text="Не удалось выполнить команду.")
-    offline.stop()
 
 
 if __name__ == "__main__":

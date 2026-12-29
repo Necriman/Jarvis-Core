@@ -53,6 +53,7 @@ class ActionTests(unittest.TestCase):
     def test_foreign_command_goes_the_whole_way(self):
         """Не только перевод сам по себе, а весь путь: фраза → мозг → действие."""
         agent = brain.Brain.__new__(brain.Brain)
+        agent.links = brain.desktop_link.Links()
         agent._last_reply, agent._talk, agent._awaiting, agent._lock = {}, {}, {}, threading.Lock()
         agent.pilot = SimpleNamespace(running=threading.Event(), routing=lambda *_: False)
         agent.daily = brain.daily.Daily()

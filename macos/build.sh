@@ -11,7 +11,7 @@ uv python install --no-bin 3.12.16
 if [[ ! -x "$PYTHON" ]]; then
     uv venv --managed-python --python 3.12.16 "$BUILD_DIR/venv"
 fi
-uv pip install --python "$PYTHON" pyinstaller==6.22.3 python-dotenv==1.2.5 pillow
+uv pip install --python "$PYTHON" pyinstaller==6.22.3 python-dotenv==1.2.5 pillow soundfile==0.13.1
 fetch() {
     local file="$deps/$1"
     if [[ ! -f "$file" ]]; then

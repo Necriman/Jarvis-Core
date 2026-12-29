@@ -1,0 +1,294 @@
+"""Один личный бот на установку. Только исходящий HTTPS, без вебхука или входящего порта."""
+import http.client
+import json
+import re
+import secrets
+import threading
+import time
+
+import bot_vault
+import desktop_link
+
+TOKEN = re.compile(r"[1-9][0-9]{4,15}:[\w-]{30,120}", re.ASCII)
+HELP = ("Jarvis подключён. Напишите команду или пришлите голосовое до минуты.\n"
+        "«Напиши в Клауде: составь план встречи» — только черновик.\n"
+        "«Добавь задачу купить кофе», «Напомни через 10 минут проверить отчёт».\n"
+        "/brief текст — итоги встречи в Qwen\n"
+        "/today — планы на день · /tasks — задачи\n/status — состояние ПК · /desktop — удалённый экран\n"
+        "/reset — сбросить диалог · /panel — пульт")
+PANEL = {"keyboard": [["Тише", "Пауза", "Громче"], ["Предыдущий трек", "Следующий трек"],
+                      ["Открытые окна", "Прочитай экран"], ["Планы на сегодня", "Мои задачи", "Таймеры"],
+                      ["Статус ПК", "Удалённый экран"]], "resize_keyboard": True}
+SHORTCUTS = {"/status": "Статус ПК", "/today": "Планы на сегодня", "/tasks": "Мои задачи",
+             "/desktop": "Удалённый экран", "/screen": "Прочитай экран"}
+
+
+class Failed(Exception):
+    pass
+
+
+def request(token, method, **fields):
+    """Без прокси, перенаправления и записи URL с токеном в журнал."""
+    download = method.startswith("file/")
+    connection = http.client.HTTPSConnection("api.telegram.org", timeout=22 if method == "getUpdates" else 8)
+    try:
+        if download:
+            path = method[5:]
+            if not re.fullmatch(r"voice/[A-Za-z0-9_-]+\.(?:oga|ogg|opus)", path):
+                raise Failed("Неизвестный формат записи.")
+            connection.request("GET", f"/file/bot{token}/{path}")
+        else:
+            connection.request("POST", f"/bot{token}/{method}", json.dumps(fields),
+                               {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        if response.status in (401, 404):
+            raise Failed("Telegram отклонил токен. Проверьте его у @BotFather.")
+        if response.status == 409:
+            raise Failed("Бот уже используется. Создайте отдельного бота для этого компьютера.")
+        if response.status != 200:
+            raise Failed("Нет ответа от Telegram. Проверьте подключение.")
+        data = response.read(4_000_001)
+        if len(data) > 4_000_000:
+            raise Failed("Слишком большой ответ Telegram.")
+        return data if download else json.loads(data)["result"]
+    finally:
+        connection.close()
+
+
+def command(brain, channel, text, stop):
+    """Никаких строк из Telegram в системную оболочку. Модель отвечает только текстом."""
+    import offline
+    import quick
+    import wake
+
+    text = text.strip()
+    if stop.is_set():
+        return ""
+    if text == "/reset":
+        brain.reset(channel)
+        return "Диалог сброшен."
+    text = SHORTCUTS.get(text, text)
+    if text.startswith("/") and not desktop_link.BRIEF.fullmatch(text):
+        return HELP
+    if wake.clearly_first(text):
+        text = wake.find_command(text) or ""
+    if not text:
+        return "Слушаю. Пришлите команду."
+    if len(text) > 2000:
+        return "Пришлите команду до 2000 символов."
+    if brain.pilot.running.is_set():
+        return "Пилот занят. Дождитесь завершения."
+    if reply := brain.links.route(channel, text, brain):
+        return reply
+    if not brain._lock.acquire(timeout=.25):
+        if quick.clean(text) in {"который час", "сколько времени", "пауза", "тише", "громче"}:
+            return quick.try_handle(text) or "Не удалось выполнить команду."
+        return "Компьютер занят другой командой. Повторите запрос."
+    try:
+        if stop.is_set():
+            return ""
+        reply = brain.daily.handle(channel, text)
+        if reply is not None:
+            return reply
+        cmd = quick.clean(text)
+        allowed = (r"тише|громче|громкость (?:100|[1-9]?\d)(?: ?%)?|пауза|продолжи|"
+                   r"(?:следующий|предыдущий) трек|(?:поставь )?таймер на [\w ]{1,60}|"
+                   r"(?:который час|сколько времени)|открой (?:ютуб|телеграм|калькулятор|браузер|spotify|спотифай)")
+        if re.fullmatch(allowed, cmd):
+            if result := quick.try_handle(text):
+                return result
+    finally:
+        brain._lock.release()
+    if cmd in {"прочитай экран", "что на экране", "что у меня на экране", "опиши экран"}:
+        return brain.local.respond(channel, text) or "Не удалось прочитать экран. Проверьте разрешения."
+    if offline.needs_tools(text) and not offline.LOCAL.fullmatch(text.strip()):
+        return "Такой команды на пульте нет. Для ручного управления откройте /desktop."
+    return brain.local.respond(channel, text) or "Локальная модель не ответила. Проверьте Qwen."
+
+
+class Session:
+    def __init__(self, token, name, owner=0):
+        self.token, self.name, self.owner = token, name, owner
+        self.code = "" if owner else secrets.token_hex(6)
+        self.expires = time.monotonic() + 300
+        self.tries = 0
+        self.offset = -1
+        self.stop = threading.Event()
+        self.error = ""
+
+    def updates(self, timeout):
+        return request(self.token, "getUpdates", offset=self.offset, timeout=timeout,
+                       allowed_updates=["message"], limit=1 if self.offset == -1 else 10)
+
+    def skip_backlog(self):
+        last = self.updates(0)
+        self.offset = last[-1]["update_id"] + 1 if last else 0
+
+    def reply(self, text, panel=False):
+        for start in range(0, len(text), 4000):
+            if self.stop.is_set():
+                break
+            request(self.token, "sendMessage", chat_id=self.owner, text=text[start:start+4000],
+                    **({"reply_markup": PANEL} if panel and not start else {}))
+
+
+class Bot:
+    def __init__(self, execute, transcribe=None):
+        self.execute = execute
+        self.transcribe = transcribe
+        self.lock = threading.Lock()
+        self.session = None
+        self.problem = ""
+
+    def _launch(self, session):
+        self.session = session
+        self.problem = ""
+        threading.Thread(target=self._poll, args=(session,), name="personal-bot", daemon=True).start()
+
+    def restore(self):
+        with self.lock:
+            if self.session:
+                return
+            try:
+                record = bot_vault.vault("load")
+                if record and TOKEN.fullmatch(record["token"]) and int(record["owner"]) > 0:
+                    self._launch(Session(**record))
+            except Exception:
+                self.problem = "Не удалось прочитать ключ бота. Проверьте хранилище и переподключите бота."
+
+    def manage(self, action, token=""):
+        try:
+            if action == "connect":
+                token = token.strip()
+                if not TOKEN.fullmatch(token):
+                    return {"text": "Вставьте токен из @BotFather."}
+                with self.lock:
+                    if self.session:
+                        return {"text": "Сначала отключите текущего бота."}
+                me = request(token, "getMe")
+                if not me.get("is_bot") or not re.fullmatch(r"[A-Za-z0-9_]{5,32}", me["username"]):
+                    return {"text": "Не удалось проверить имя бота."}
+                session = Session(token, me["username"])
+                session.skip_backlog()
+                with self.lock:
+                    if not self.session:
+                        self._launch(session)
+            elif action == "disconnect":
+                with self.lock:
+                    if self.session:
+                        self.session.stop.set()
+                    self.session = None
+                    self.problem = ""
+                    bot_vault.vault("clear")
+            elif action != "status":
+                return {"text": "Неизвестное действие."}
+        except Failed as exc:
+            return {"text": str(exc)}
+        except Exception:
+            return {"text": "Не удалось удалить ключ. Проверьте хранилище." if action == "disconnect"
+                    else "Проверьте соединение с Telegram и токен."}
+        with self.lock:
+            s = self.session
+            if not s:
+                return {"text": self.problem or "Бот отключён."}
+            if s.error:
+                return {"text": s.error}
+            if s.owner:
+                return {"text": f"@{s.name} · принимает команды только от привязанного аккаунта."}
+            remaining = max(0, int(s.expires - time.monotonic()))
+            return {"text": f"Отправьте @{s.name} в личном чате за {remaining} с\n/start {s.code}"}
+
+    def _poll(self, s):
+        while not s.stop.is_set():
+            if not s.owner and time.monotonic() >= s.expires:
+                with self.lock:
+                    if self.session is s:
+                        self.session = None
+                        self.problem = "Код истёк. Подключите бота заново."
+                return
+            try:
+                if s.offset == -1:
+                    s.skip_backlog()
+                updates = s.updates(12)
+                s.error = ""
+                for update in updates:
+                    if s.stop.is_set():
+                        return
+                    if update["update_id"] < s.offset:
+                        continue
+                    s.offset = update["update_id"] + 1
+                    self._handle(s, update.get("message", {}))
+            except Failed as exc:
+                s.error = str(exc)
+                s.stop.wait(5)
+            except Exception:
+                s.error = "Нет связи с Telegram. Переподключаюсь."
+                s.stop.wait(3)
+
+    def _handle(self, s, message):
+        chat, sender = message.get("chat", {}), message.get("from", {})
+        uid = sender.get("id")
+        if (s.stop.is_set() or not isinstance(uid, int) or uid <= 0 or sender.get("is_bot")
+                or chat.get("type") != "private" or chat.get("id") != uid
+                or "forward_origin" in message or "via_bot" in message
+                or not -10 <= time.time() - message.get("date", 0) <= 60):
+            return
+        text = message.get("text", "").strip()
+        if not s.owner:
+            if not re.fullmatch(r"/start [0-9a-f]{12}", text):
+                return
+            with self.lock:
+                if self.session is not s or time.monotonic() >= s.expires or s.tries >= 5:
+                    return
+                if not secrets.compare_digest(text[7:], s.code):
+                    s.tries += 1
+                    if s.tries >= 5:
+                        s.expires = 0
+                    return
+                try:
+                    bot_vault.vault("save", {"token": s.token, "name": s.name, "owner": uid})
+                except Exception:
+                    raise Failed("Хранилище ключей недоступно. Привязка отменена.") from None
+                s.owner, s.code = uid, ""
+            s.reply(HELP, True)
+            return
+        if uid != s.owner:
+            return
+        if text in ("/panel", "/start", "/help"):
+            s.reply(HELP, True)
+            return
+        voice = message.get("voice")
+        if not text and not voice:
+            return
+
+        def typing():
+            if not s.stop.is_set():
+                try:
+                    request(s.token, "sendChatAction", chat_id=uid, action="typing")
+                except Exception:
+                    pass
+
+        indicator = threading.Timer(.65, typing)
+        indicator.daemon = True
+        indicator.start()
+        try:
+            if voice:
+                if voice.get("duration", 61) > 60 or voice.get("file_size", 0) > 4_000_000:
+                    return s.reply("Запись должна быть до минуты и 4 МБ.")
+                if not self.transcribe:
+                    return s.reply("Распознавание запускается. Пока напишите команду.")
+                file = request(s.token, "getFile", file_id=voice["file_id"])
+                audio = request(s.token, "file/" + file["file_path"])
+                text = self.transcribe(audio).strip()
+                if not text:
+                    return s.reply("Не расслышал. Повторите команду.")
+            if s.stop.is_set() or time.time() - message["date"] > 60:
+                return
+            answer = self.execute(f"telegram:{uid}", text, s.stop)
+            if voice:
+                answer = "Расслышал «" + text + "»\n" + answer
+        except Exception:
+            answer = "Не удалось обработать команду. Проверьте результат на компьютере."
+        finally:
+            indicator.cancel()
+        s.reply(answer)

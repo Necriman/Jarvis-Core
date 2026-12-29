@@ -299,6 +299,8 @@ class JarvisApp(ctk.CTk, DesktopSession):
         self.settings = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=0)
         self.settings.grid_columnconfigure(0, weight=1)
         self._label(self.settings, "Голос и интерфейс", 24, INK, True, height=44).grid(row=0, column=0, sticky="w")
+        button(self.settings, "Подключения", self._connections, width=130, height=36).grid(
+            row=0, column=0, sticky="e", padx=(0, 132))
         button(self.settings, "Мой голос", self._speaker_dialog, width=124, height=36).grid(row=0, column=0, sticky="e")
         self.voice_info = self._label(self.settings, "Ожидаю подключение", 14, MUTED, anchor="w", justify="left")
         self.voice_info.grid(row=1, column=0, sticky="ew", pady=(6, 7))
@@ -392,6 +394,63 @@ class JarvisApp(ctk.CTk, DesktopSession):
         if picture:
             self.update_idletasks()
             user32.SendMessageW(user32.GetParent(self.winfo_id()), 0x80, 1, picture)  # WM_SETICON, ICON_BIG
+
+    def _connections(self):
+        import desktop_link
+        import webbrowser
+
+        dialog = ctk.CTkToplevel(self, fg_color=SURFACE)
+        dialog.title("Подключения")
+        dialog.transient(self)
+        dialog.geometry("540x480")
+        dialog.grab_set()
+        body = ctk.CTkFrame(dialog, fg_color=SURFACE)
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+
+        def note(text):
+            self._label(body, text, 14, SECONDARY, wraplength=478, justify="left").pack(anchor="w", pady=(4, 10))
+
+        self._label(body, "Личный Telegram-бот", 20, INK, True).pack(anchor="w")
+        note("Создайте отдельного бота командой /newbot у @BotFather. Вставьте токен сюда. Владелец сможет читать экран и управлять компьютером.")
+        entry = ctk.CTkEntry(body, placeholder_text="Токен бота", show="*", height=38, fg_color=FIELD, text_color=INK)
+        entry.pack(fill="x")
+        actions = ctk.CTkFrame(body, fg_color=SURFACE)
+        actions.pack(fill="x", pady=(12, 4))
+        status = self._label(body, "Проверяю подключение…", 14, ACCENT, justify="left", wraplength=472, height=50)
+        status.pack(anchor="w")
+        pending = False
+
+        def request(action):
+            nonlocal pending
+            if pending:
+                return
+            pending = True
+            token = entry.get().strip() if action == "connect" else ""
+            if action != "status":
+                entry.delete(0, "end")
+                status.configure(text="Проверяю…")
+
+            def show(result):
+                nonlocal pending
+                pending = False
+                if not dialog.winfo_exists():
+                    return
+                message = (result or {}).get("text", "Служба не отвечает. Проверьте запуск Jarvis.")
+                status.configure(text=message)
+                if "/start " in message:
+                    dialog.after(3000, lambda: request("status"))
+
+            self._session_request("/bot/" + action, {"text": token}, show, timeout=35)
+
+        button(actions, "BotFather", lambda: webbrowser.open("https://t.me/BotFather"), width=106).pack(side="left")
+        button(actions, "Подключить", lambda: request("connect"), width=130, style="primary").pack(side="left", padx=8)
+        button(actions, "Отключить", lambda: request("disconnect"), width=120).pack(side="left")
+        tk.Frame(body, bg=LINE, height=1).pack(fill="x", pady=14)
+        self._label(body, "Удалённый экран", 20, INK, True).pack(anchor="w")
+        note("Включите доступ и задайте PIN в Chrome Remote Desktop. На телефоне войдите в тот же аккаунт Google.")
+        button(body, "Открыть Chrome Remote Desktop", lambda: webbrowser.open(desktop_link.DESKTOP),
+               width=260, height=38).pack(anchor="w")
+        request("status")
 
     def _speaker_dialog(self):
         if not self._session_ready():

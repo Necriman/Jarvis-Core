@@ -22,6 +22,15 @@ struct Message: Identifiable {
 
 @MainActor @Observable final class Session: NSObject, AVSpeechSynthesizerDelegate {
     private let engine = Engine()
+    private(set) var botStatus = ""
+    private(set) var botBusy = false
+
+    func bot(_ action: String, token: String = "") {
+        guard ready, !botBusy else { return }
+        botBusy = true
+        do { try engine.send(["kind": "bot", "action": action, "value": token]) }
+        catch { botBusy = false; botStatus = "Нет связи со службой." }
+    }
     private let mic = Microphone()
     private let speaker = AVSpeechSynthesizer()
     private var timeout: Task<Void, Never>?
@@ -118,7 +127,11 @@ struct Message: Identifiable {
         if let list = event.timers { timers = list }
         let text = event.text ?? ""
         switch event.kind {
+        case "bot":
+            botBusy = false
+            botStatus = text
         case "ready":
+            botBusy = false
             ready = true
             listenIfNeeded()
         case "ignored":  // чужой разговор или видео

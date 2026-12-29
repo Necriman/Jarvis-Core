@@ -224,7 +224,7 @@ def _answer(text, screen, on_sentence=None, history=(), previous=""):
                                "num_predict": 1024 if detailed else 140 if on_sentence else 320},
                    "messages": [{"role": "system", "content": system}, *history, message]}
         start=time.monotonic()
-        result = _api("chat", payload, timeout=180, on_sentence=on_sentence)["message"]["content"].strip()
+        result = _api("chat", payload, timeout=90 if detailed else (35 if screen else 15), on_sentence=on_sentence)["message"]["content"].strip()
         log.info("Ollama %s, %s, ответ за %.2f с", model, "экран" if screen else "текст", time.monotonic()-start)
         return result or None
     except Exception as exc:

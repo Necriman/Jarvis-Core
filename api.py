@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import config
 import events
 import mic
+import personal_bot
 
 log = logging.getLogger("jarvis.api")
 PORT = 18765
@@ -21,6 +22,7 @@ class Api:
         self.tts = tts
         self.listener = listener
         self.token = secrets.token_urlsafe(24)
+        self.bot = personal_bot.Bot(lambda channel, text, stop: personal_bot.command(self.brain, channel, text, stop))
 
     def start(self) -> ThreadingHTTPServer:
         api = self
@@ -92,6 +94,8 @@ class Api:
                     data = self._body()
                 except (ValueError, RecursionError, OSError):
                     return self._ok({"error": "invalid request"}, 400)
+                if self.path in ("/bot/status", "/bot/connect", "/bot/disconnect"):
+                    return self._ok(api.bot.manage(self.path.split("/")[-1], data.get("text", "")))
                 if self.path == "/ask":
                     text = (data.get("text") or "").strip()
                     if not text:
@@ -139,5 +143,6 @@ class Api:
             server.server_close()
             raise
         threading.Thread(target=server.serve_forever, name="api", daemon=True).start()
+        threading.Thread(target=self.bot.restore, name="bot-start", daemon=True).start()
         log.info("API приложения запущен на 127.0.0.1:%s", PORT)
         return server

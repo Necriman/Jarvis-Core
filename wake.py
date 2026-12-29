@@ -15,10 +15,10 @@ def _likeness(word: str) -> float:
     w = word.lower().replace("ё", "е")
     if _OTHER.match(w):
         return 0.0
-    if w in config.WAKE_WORDS or "jarvis" in w or "арвис" in w or "арвиз" in w:
+    if w in config.WAKE_WORDS or w in {"jarvis", "джарвис", "жарвис", "джарвиз", "жарвиз"}:
         return 1.0
     # «джердис» 0,71, «джорвис» 0,86 — да; «дарвин» 0,62 — нет
-    return SequenceMatcher(None, w, "джарвис").ratio() if 5 <= len(w) <= 10 else 0.0
+    return SequenceMatcher(None, w, "джарвис").ratio() if re.fullmatch(r"(?:дж|жар)[а-я]{2,5}[сз]", w) else 0.0
 
 
 def is_wake_token(word: str) -> bool:
@@ -45,7 +45,16 @@ def understood(text: str) -> bool:
 def only_name(text: str, heard: str) -> bool:
     """Прозвучало одно короткое имя: с подсказкой «Джарвис», без неё — одно-два невнятных слова («Ярис»)."""
     words = re.findall(r"\w+", text)
-    return len(words) == 1 and is_wake_token(words[0]) and len(re.findall(r"\w+", heard)) <= 2
+    original = "".join(re.findall(r"\w+", heard.lower()))
+    return (len(words) == 1 and is_wake_token(words[0]) and
+            (is_wake_token(original) or original in {"ярис", "жарис", "джарис", "джавис", "джарвиш", "джервис", "jarves"}))
+
+
+def consistent(heard: str, hinted: str) -> bool:
+    """Подсказка может исправить имя, но не придумывать другую команду."""
+    command = re.findall(r"\w+", (find_command(hinted) or "").lower())
+    first = re.findall(r"\w+", heard.lower())
+    return bool(command) and first[-len(command):] == command
 
 
 def named_command(text: str) -> bool:
@@ -67,6 +76,4 @@ def find_command(text: str) -> str | None:
             return after
         if not after and understood(before):
             return before.strip(" ,.!?…—-:;")
-        if after and understood(after):
-            return after
     return None

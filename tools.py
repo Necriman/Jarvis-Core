@@ -643,8 +643,12 @@ def _to_front(hwnd) -> bool:
     import pyautogui
 
     _user32.ShowWindow(hwnd, 3 if _user32.IsZoomed(hwnd) else 9)  # развёрнутое оставить развёрнутым, иначе SW_RESTORE
-    pyautogui.press("alt")  # Windows разрешает перевод фокуса после нажатия клавиши
-    _user32.SetForegroundWindow(hwnd)
+    if _user32.GetForegroundWindow() == hwnd or _user32.SetForegroundWindow(hwnd):
+        if _user32.GetForegroundWindow() == hwnd:
+            return True
+    else:
+        pyautogui.press("alt")
+        _user32.SetForegroundWindow(hwnd)
     for _ in range(10):
         if _user32.GetForegroundWindow() == hwnd:
             return True
@@ -655,7 +659,8 @@ def _to_front(hwnd) -> bool:
 def _focus_window(name: str) -> str:
     if not (wins := _find_windows(name)):
         return _no_window(name)
-    _to_front(wins[0]["Handle"])
+    if not _to_front(wins[0]["Handle"]):
+        return "Не удалось перевести фокус на это окно."
     return f"Переключился на {wins[0]['MainWindowTitle']}"
 
 

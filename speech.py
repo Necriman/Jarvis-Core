@@ -133,7 +133,7 @@ class SpeechToText:
         on_gpu = getattr(getattr(model, "model", None), "device", "cpu") == "cuda"
 
         def run(code):
-            return model.transcribe(audio, language=code, beam_size=5 if on_gpu else 1, vad_filter=False,
+            return model.transcribe(audio, language=code, beam_size=2 if on_gpu and len(audio) <= 16000 * 8 else (5 if on_gpu else 1), vad_filter=False,
                                     condition_on_previous_text=False, temperature=0.0, without_timestamps=True,
                                     hotwords=hint)
         segments, info = run(language)
@@ -156,8 +156,12 @@ class SpeechToText:
         """Есть ли имя в коротком отрывке — чтобы не зажигать индикатор на чужую речь."""
         from wake import has_wake_word
 
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
             return has_wake_word(self._decode_command(self.quick_model, self._normalize_pcm(pcm16))[0])
+        finally:
+            self._lock.release()
 
     def transcribe_command(self, pcm16: bytes, *, save_debug=True) -> str:
         """Расшифровка одной фразы с микрофона после отсечения тишины Listener."""

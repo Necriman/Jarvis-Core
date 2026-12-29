@@ -135,6 +135,7 @@ struct CommandsPage: View {
 
 struct SettingsPage: View {
     @Bindable var session: Session
+    @State private var botToken = ""
     @State private var atLogin = SMAppService.mainApp.status == .enabled
 
     private static let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "ru-RU" }
@@ -173,6 +174,29 @@ struct SettingsPage: View {
                         atLogin = SMAppService.mainApp.status == .enabled
                     }))
                 }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Подключения").font(.system(size: 18, weight: .semibold))
+                    Link("Открыть Chrome Remote Desktop", destination: URL(string: "https://remotedesktop.google.com/access")!)
+                    Text("Включите доступ на этом Mac, задайте PIN и войдите на телефоне в тот же аккаунт Google.")
+                        .font(.system(size: 13)).foregroundStyle(Color.muted)
+                    Divider()
+                    Link("Создать личного бота в @BotFather", destination: URL(string: "https://t.me/BotFather")!)
+                    Text("Создайте отдельного бота через /newbot. После привязки владелец сможет читать экран и управлять этим Mac.")
+                        .font(.system(size: 13)).foregroundStyle(Color.muted)
+                    SecureField("Токен бота", text: $botToken)
+                    HStack {
+                        Button("Подключить") { session.bot("connect", token: botToken); botToken = "" }
+                            .disabled(botToken.isEmpty)
+                        Button("Проверить") { session.bot("status") }
+                        Button("Отключить") { session.bot("disconnect"); botToken = "" }
+                        if session.botBusy { ProgressView().controlSize(.small) }
+                    }
+                    .disabled(session.botBusy || !session.ready)
+                    Text(session.botStatus).textSelection(.enabled).font(.system(size: 13))
+                }
+                .padding(.top, 22)
+                .task(id: session.ready) { if session.ready { session.bot("status") } }
+                .onDisappear { botToken = "" }
                 HStack(spacing: 18) {
                     ForEach([("F2", "Говорить"), ("⌥⌘M", "Микрофон"), ("⌘F", "Поиск"), ("⌘K", "Очистить")], id: \.0) { keys, action in
                         Text(keys).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.soft)

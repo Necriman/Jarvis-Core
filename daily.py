@@ -148,7 +148,7 @@ class Daily:
             return pc_status()
         if ABILITIES.fullmatch(cmd):
             return CAN_DO
-        return self._personal(channel, raw, cmd) if personal else None
+        return self._personal(channel, raw, cmd) if personal or re.fullmatch(r"telegram:\d+", channel) else None
 
     def _power(self, channel, cmd, personal, confirmed):
         """Сон, выключение и перезагрузка — только владельцу и только с подтверждением."""

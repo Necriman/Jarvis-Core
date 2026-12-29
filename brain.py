@@ -4,6 +4,7 @@ import re
 import threading
 
 import daily
+import desktop_link
 import languages
 import local_actions
 import offline
@@ -21,6 +22,7 @@ REPEAT = re.compile(r"повтори(?: (?:это|еще раз|ответ|по�
 class Brain:
     def __init__(self):
         self.daily = daily.Daily()
+        self.links = desktop_link.Links()
         self.local = offline.Dialog()
         self.pilot = pilot.Pilot()
         self._last_reply = {}
@@ -28,6 +30,7 @@ class Brain:
         tools.warm_start_apps()
 
     def reset(self, channel):
+        self.links.cancel(channel)
         if channel == "voice":
             self.pilot.stop()
         with self._lock:
@@ -36,6 +39,7 @@ class Brain:
             self._last_reply.pop(channel, None)
 
     def cancel(self, channel):
+        self.links.cancel(channel)
         power.forget()
         if channel == "voice":
             self.pilot.stop()
@@ -43,6 +47,9 @@ class Brain:
             self.daily.cancel(channel)
 
     def ask(self, channel: str, text: str, on_sentence=None) -> str:
+        if (direct := self.links.route(channel, text, self)) is not None:
+            self._last_reply[channel] = direct
+            return direct
         text = languages.to_russian(text)  # «open YouTube», «telegramni och» → готовая русская команда
         if channel in self._last_reply and REPEAT.fullmatch(quick.clean(text)):
             return self._last_reply[channel]
@@ -64,7 +71,13 @@ class Brain:
                 return self.pilot.handle(channel, text)
             finally:
                 self._lock.release()
-        with self._lock:
+        if not self._lock.acquire(timeout=.25):
+            # Независимые команды не должны ждать многоходовой операции или менять фокус ввода.
+            if re.fullmatch(r"который час|сколько времени|тише|громче|пауза|громкость (?:100|\d{1,2})", quick.clean(text)):
+                if answer := quick.try_handle(text):
+                    return answer
+            return "Компьютер занят другой командой. Повторите запрос после её завершения."
+        try:
             result = self.daily.handle(channel, text)
             if result is not None:
                 return result
@@ -75,6 +88,8 @@ class Brain:
             except Exception:
                 log.exception("Ошибка быстрой команды")
                 return "Не получилось выполнить команду."
+        finally:
+            self._lock.release()
         if channel not in ("voice", "app"):
             return "Доступно только в локальном приложении."
         if (able := local_actions.ability(text)) is not None:

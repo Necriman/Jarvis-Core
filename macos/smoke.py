@@ -15,7 +15,7 @@ command = [str(target / "Contents/Resources/JarvisCore/JarvisCore")] if target.s
 
 def start(directory):
     env = {**({} if os.name != "nt" else os.environ), "PATH": os.environ["PATH"], "HOME": directory, "JARVIS_DATA_DIR": directory,
-           "LANG": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8", "JARVIS_OLLAMA_MODEL": ""}
+           "LANG": "en_US.UTF-8", "PYTHONIOENCODING": "utf-8", "JARVIS_OLLAMA_MODEL": "", "JARVIS_SKIP_BOT_RESTORE": "1"}
     child = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     lines = queue.Queue()
     threading.Thread(target=lambda: [lines.put(line) for line in child.stdout], daemon=True).start()
@@ -45,6 +45,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     try:
         first = receive()
         assert first["kind"] == "ready" and not first["tasks"], first
+        assert ask(kind="bot", action="status")[-1]["kind"] == "bot"
+        assert ask("Открой удалённый экран", "Открываю.")[0]["value"] == "https://remotedesktop.google.com/access"
+        draft = ask("Напиши в Клауде: тест", "Черновик готов.")
+        assert draft[0]["action"] == "claudeDraft" and draft[0]["value"] == "тест"
         assert "Сейчас" in ask("Джарвис, который час?")[-1]["text"]
         assert "Сейчас" in ask("Jarvis what time is it")[-1]["text"]
         assert "Сейчас" in ask("soat necha bo'ldi")[-1]["text"]

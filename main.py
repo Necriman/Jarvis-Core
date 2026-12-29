@@ -74,7 +74,7 @@ def _strip_leading_wake(text: str) -> str:
 # Для этого нужен уверенно узнанный голос: выключить, удалить, отправить, подтвердить, передать управление пилоту.
 NEEDS_SURE_VOICE = re.compile(
     r"\b(?:выключ\w*|отключ\w*|выруб\w*)\s+(?:\w+\s+)?(?:компьютер|комп|ноут|пк|систем)|перезагр|перезапус|удал|сотри|"
-    r"стер|очист|отправ|подтвержд|подтвержу|парол|оплат|купи|формат|пилот|спящ|усып|установ", re.I)
+    r"стер|очист|отправ|подтвержд|подтвержу|напиши|набери|напечатай|вставь|введи|передай|парол|оплат|купи|формат|пилот|спящ|усып|установ", re.I)
 
 
 def _listen_for_command(stt, listener, tray) -> str | None:
@@ -97,7 +97,7 @@ def _listen_for_command(stt, listener, tray) -> str | None:
     else:
         if not has_wake_word(text):
             again = stt.transcribe_with_name(audio)
-            if wake.only_name(again, text) or verified and wake.named_command(again):
+            if wake.only_name(again, text) or verified and wake.named_command(again) and wake.consistent(text, again):
                 text = again
         if not has_wake_word(text):
             listener.result = "unconfirmed_name"
@@ -150,7 +150,7 @@ def _listen_for_command(stt, listener, tray) -> str | None:
     return command if len(command.strip(" .,!?…")) >= 2 else None
 
 
-ACK_AFTER_SEC = 1.25
+ACK_AFTER_SEC = 0.55
 ACK_COMMAND = f"Принял, {config.USER_TITLE}."
 ACK_QUESTION = f"Секунду, {config.USER_TITLE}."
 QUESTION_START = talk.QUESTION
@@ -360,6 +360,9 @@ def main() -> None:
     threading.Thread(target=_start_integrations, args=(brain, tts), name="integrations", daemon=True).start()
 
     stt = _until_ready("Распознавание речи", SpeechToText, tray)
+    if api is not None:
+        import io
+        api.bot.transcribe = lambda data: stt.transcribe_file(io.BytesIO(data))
     from listener import Listener
 
     listener = _until_ready("Слово «Джарвис»", Listener, tray)
