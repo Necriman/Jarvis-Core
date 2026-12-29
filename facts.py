@@ -518,6 +518,9 @@ def _fits(answer: str, plain: str, source: str) -> bool:
         names = [n for n in re.findall(r"[А-ЯЁA-Z][а-яёa-z]{2,}", answer) if n[:4].lower().replace("ё", "е") not in plain]
         # слово с большой буквы в начале фразы — имя, только если и в середине текста оно с большой
         return any(re.search(rf"[а-яёa-z,»)] [«(]?{re.escape(n[:5])}", source) for n in names)
+    for asked, needed in (("валют", r"валют|денежн"), ("язык", r"язык"), ("населени", r"насел|жител|человек"), ("площад", r"площад|км²|кв\. км")):
+        if re.search(rf"^(?:а |скажи )?как\w+ {asked}", plain) and not re.search(needed, answer, re.I):
+            return False  # фраза о той же стране, но о другом
     if re.search(r"\bсам(?:ый|ая|ое|ые)\b", plain) and not re.search(r"\bсам\w{2,3} |наиб|(?:ейш|айш)\w+", answer):
         return False
     return not re.search(r"\bкогда\b|како(?:м|й|го) (?:году|год|веке)|\bсколько\b|\b(?:высота|длина|площадь|глубина|население|численность)\b", plain) or bool(
@@ -720,7 +723,8 @@ class Facts:
             if not quote or not _covers(f"{page} {quote}", query):
                 return None
             if _grounded(reply, quote, said) and _fits(quote, plain, source):
-                reply = quote if len(quote) <= 230 or len(reply) < 12 else reply
+                named = plain.startswith("кто") and 5 <= len(reply) <= 90 and _fits(f"— {reply}", plain, source)
+                reply = reply if len(quote) > (150 if named else 230) and len(reply) >= 5 else quote
             elif not (plain.startswith("кто") and len(reply) <= 90 and _grounded(reply, source, said) and _fits(f"— {reply}", plain, source)):
                 return None  # имя можно взять из соседней фразы, а число и дату — только из процитированной
             used = next((p["title"] for p in pages if _stems(p["title"]) & _stems(reply + " " + said)), pages[0]["title"])
