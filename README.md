@@ -14,9 +14,11 @@
 
 <p align="center">
   <a href="https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.exe"><img src="docs/download.png" width="300" alt="Скачать для Windows"></a>
+  &nbsp;
+  <a href="https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.dmg"><img src="docs/download-mac.png" width="300" alt="Скачать для Mac"></a>
 </p>
 
-<p align="center"><sub>Windows 10 и 11, 64 бита &nbsp;·&nbsp; версия для Mac проходит проверку &nbsp;·&nbsp; <a href="https://github.com/Necriman/Jarvis-Core/releases/latest">что нового</a></sub></p>
+<p align="center"><sub>Windows 10 и 11, 64 бита &nbsp;·&nbsp; macOS 14 и новее, Apple silicon &nbsp;·&nbsp; <a href="https://github.com/Necriman/Jarvis-Core/releases/latest">что нового</a></sub></p>
 
 <p align="center">
   <a href="#установка">Установка</a> · <a href="#команды">Команды</a> · <a href="#как-это-работает">Как это работает</a> · <a href="#где-обрабатываются-данные">Данные</a>
@@ -80,7 +82,13 @@ Get-FileHash .\Jarvis-Setup.exe
 
 ### Mac
 
-Версия для Mac на Apple silicon собрана и проходит проверку. Установщик появится здесь. Что в ней есть и как собрать её самому: [MACOS.md](MACOS.md).
+Нужен Mac на Apple silicon с macOS 14 или новее.
+
+1. Скачайте [Jarvis-Setup.dmg](https://github.com/Necriman/Jarvis-Core/releases/latest/download/Jarvis-Setup.dmg), откройте его и запустите **Jarvis Setup**.
+2. Программа не подписана платным сертификатом Apple, поэтому macOS остановит первый запуск. Сверьте файл с суммой `SHA256SUMS-mac`, затем нажмите «Всё равно открыть» в «Системные настройки → Конфиденциальность и безопасность».
+3. Выберите папку, нажмите **Установить** и разрешите Jarvis микрофон.
+
+На Mac пока нет пилота, диктовки, фильтра голоса, телевизора и выключения компьютера. Подробнее: [MACOS.md](MACOS.md).
 
 <details>
 <summary>Установка на Windows из исходников</summary>
