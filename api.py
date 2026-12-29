@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config
 import events
+import hub
+import hub_page
 import mic
 import personal_bot
 
@@ -23,6 +25,17 @@ class Api:
         self.listener = listener
         self.token = secrets.token_urlsafe(24)
         self.bot = personal_bot.Bot(lambda channel, text, stop: personal_bot.command(self.brain, channel, text, stop))
+        hub_page.BOT = self.bot
+        hub_page.RUN = self.run_scene
+
+    def run_scene(self, scene):
+        import scenes
+        return scenes.run(scene, lambda step: self.brain.step("app", step))
+
+    def tell(self, text):
+        """Сказать вслух и показать в окне то, о чём не спрашивали: сценарий по времени, скорая встреча."""
+        events.add("jarvis", text, "voice")
+        self.tts.speak(text)
 
     def start(self) -> ThreadingHTTPServer:
         api = self
@@ -96,6 +109,8 @@ class Api:
                     return self._ok({"error": "invalid request"}, 400)
                 if self.path in ("/bot/status", "/bot/connect", "/bot/disconnect"):
                     return self._ok(api.bot.manage(self.path.split("/")[-1], data.get("text", "")))
+                if self.path == "/hub":
+                    return self._ok({"text": hub_page.show()})
                 if self.path == "/ask":
                     text = (data.get("text") or "").strip()
                     if not text:
@@ -144,5 +159,6 @@ class Api:
             raise
         threading.Thread(target=server.serve_forever, name="api", daemon=True).start()
         threading.Thread(target=self.bot.restore, name="bot-start", daemon=True).start()
+        hub.start(self.run_scene, self.tell)
         log.info("API приложения запущен на 127.0.0.1:%s", PORT)
         return server

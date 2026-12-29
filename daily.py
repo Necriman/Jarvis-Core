@@ -38,7 +38,7 @@ CANCEL_TIMER = re.compile(r"(?:отмени|удали|сбрось|остано
 ABILITIES = re.compile(r"что (?:ты )?(?:умеешь|можешь)(?: делать)?|(?:покажи |список )?команды|помощь")
 CAN_DO = ("Открываю программы, сайты и видео, управляю громкостью, музыкой, окнами, яркостью и телевизором. Ставлю таймеры и "
           "напоминания, веду список дел, проверяю заряд, диктую текст, делаю снимки экрана. "
-          "Могу прочитать экран и управлять программами в режиме пилота.")
+          "Могу прочитать экран и управлять программами в режиме пилота. Скажите «создай сценарий» или «открой подключения».")
 
 
 # ---------- состояние ноутбука ----------
@@ -84,8 +84,12 @@ def day_items(day) -> tuple[list[str], str]:
         at = datetime.fromtimestamp(item["due"])
         if at.date() == day:
             entries.append((at, f"{at:%H:%M} — {'таймер' if item['text'] == timers.PLAIN else item['text']}"))
-    notice = ""
-    return [text for _, text in sorted(entries)], notice
+    import connectors
+
+    events, notice = connectors.day_events(day)
+    whole = [connectors.say_event(e) for e in events if e["whole"]]
+    entries += [(e["at"], connectors.say_event(e)) for e in events if not e["whole"]]
+    return whole + [text for _, text in sorted(entries)], notice
 
 
 def agenda(tomorrow=False) -> str:

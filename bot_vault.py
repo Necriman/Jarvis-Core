@@ -1,4 +1,4 @@
-"""Секрет личного бота. DPAPI текущего пользователя Windows или связка ключей Mac."""
+"""Ключи: личный бот, свой ИИ, коннекторы. DPAPI текущего пользователя Windows или связка ключей Mac."""
 import ctypes as c
 import json
 import os
@@ -24,10 +24,13 @@ def _protect(data, decrypt):
         c.windll.kernel32.LocalFree(c.c_void_p(result.data))
 
 
-def _keychain(action, data):
+ACCOUNTS = {"telegram": b"paired-bot", "own-ai": b"own-ai", "connectors": b"connectors"}
+
+
+def _keychain(action, data, name):
     sec = c.CDLL("/System/Library/Frameworks/Security.framework/Security")
     core = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-    service, account = b"Jarvis Core Telegram", b"paired-bot"
+    service, account = b"Jarvis Core Telegram", ACCOUNTS[name]
     key = (None, len(service), service, len(account), account)
     length, content, item = c.c_uint32(), c.c_void_p(), c.c_void_p()
     status = sec.SecKeychainFindGenericPassword(*key, c.byref(length), c.byref(content), c.byref(item))
@@ -50,13 +53,13 @@ def _keychain(action, data):
         raise OSError("Keychain unavailable")
 
 
-def vault(action, record=None):
-    assert action in ("load", "save", "clear")
+def vault(action, record=None, name="telegram"):
+    assert action in ("load", "save", "clear") and name in ACCOUNTS
     data = json.dumps(record).encode()
     if sys.platform == "darwin":
-        data = _keychain(action, data)
+        data = _keychain(action, data, name)
         return json.loads(data) if data else None
-    path = Path(os.environ["LOCALAPPDATA"]) / "Jarvis Core" / "telegram.dpapi"
+    path = Path(os.environ["LOCALAPPDATA"]) / "Jarvis Core" / f"{name}.dpapi"
     if action == "clear":
         path.unlink(missing_ok=True)
     elif action == "load":
@@ -65,9 +68,9 @@ def vault(action, record=None):
     else:
         path.parent.mkdir(exist_ok=True, parents=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-            name = Path(f.name)
+            fresh = Path(f.name)
             f.write(_protect(data, False))
         try:
-            name.replace(path)
+            fresh.replace(path)
         finally:
-            name.unlink(missing_ok=True)
+            fresh.unlink(missing_ok=True)

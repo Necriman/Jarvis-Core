@@ -8,7 +8,7 @@ $archive = Join-Path $dist 'payload.zip'
 $files = @(
     'README.md','bot_vault.py','personal_bot.py','desktop_link.py','api.py','app.pyw','brain.py','common.py','config.py','daily.py','desktop/Jarvis.ico','desktop/Jarvis-off.ico',
     'desktop/Launcher.cs','desktop/build.ps1','desktop_commands.py','desktop_core_view.py','desktop_history.py',
-    'desktop_overlay.py','desktop_session.py','desktop_theme.py','dictation.py','events.py','jarvis.ico','languages.py','listener.py',
+    'desktop_overlay.py','desktop_session.py','desktop_theme.py','dictation.py','events.py','connectors.py','facts.py','hub.py','hub_html.py','hub_page.py','ical.py','outside.py','own_ai.py','scenes.py','jarvis.ico','languages.py','listener.py',
     'local_actions.py','main.py','mat_voice.py','mic.py','offline.py','pilot.py','pilot_windows.py','power.py','presence.py','quick.py',
     'requirements.txt','room_check.pyw','samsung_tv.py','screen_reader.py','setup.ps1','setup_mat.ps1',
     'setup_offline.ps1','speaker.py','speech.py','talk.py','timers.py','tools.py','tray.py','tray_orb.py','volume.py','wake.py','when.py'

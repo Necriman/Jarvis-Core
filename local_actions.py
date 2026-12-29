@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlencode
 
 import offline
+import own_ai
 import quick
 import tools
 
@@ -18,7 +19,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["action"
 PROMPT = """Выбери одно действие на компьютере для просьбы пользователя. Просьба на русском, английском или узбекском, \
 в ней бывают ошибки распознавания речи. Ответь JSON: action и value.
 open_site — открыть сайт: value название или адрес. open_app — открыть программу: value название. close_app — закрыть программу.
-google — найти в интернете: value запрос. Сюда же погода, новости, цены и курсы. youtube — включить видео или музыку: value запрос.
+google — найти в интернете: value запрос. Сюда же погода, новости, цены и курсы. youtube — включить или посмотреть видео, обзор, клип, музыку: value запрос.
 volume и brightness — value число 0–100. timer_minutes — value число минут.
 pause, resume, next_track — музыка и видео. minimize_all — свернуть окна. screenshot, lock, microphone_off — value пусто.
 none — вопрос, разговор, просьба написать или объяснить, а также всё, чего нет в списке: удалить, отправить, выключить \
@@ -26,14 +27,17 @@ none — вопрос, разговор, просьба написать или 
 Примеры:
 «зайди на сайт хабра» → {"action":"open_site","value":"habr.com"}
 «хочу посмотреть как готовить плов» → {"action":"youtube","value":"как готовить плов"}
-«bugun ob havo qanday» → {"action":"google","value":"погода сегодня"}
+«где ближайшая аптека» → {"action":"google","value":"ближайшая аптека"}
+«мне нужен калькулятор» → {"action":"open_app","value":"калькулятор"}
 «I want to calculate something» → {"action":"open_app","value":"калькулятор"}
 «сделай потише до двадцати» → {"action":"volume","value":"20"}
 «play some music» → {"action":"youtube","value":"музыка"}
 «расскажи анекдот» → {"action":"none","value":""}
 «удали папку загрузки» → {"action":"none","value":""}"""
 CAPABILITIES = ("Открываю сайты и программы, ищу в интернете, включаю видео, управляю громкостью, яркостью, музыкой и окнами, "
-                "ставлю таймеры и напоминания, печатаю под диктовку и отвечаю на вопросы.")
+                "ставлю таймеры и напоминания, печатаю под диктовку, говорю погоду и курсы, отвечаю на вопросы и пишу тексты. Могу выучить ваш сценарий, а в подключениях "
+                "есть свой ИИ, календарь и умный дом.")
+LIVE = r"(?i)\b(?:ид[её]т в кино|афиш\w*|ближайш\w+|как (?:доехать|добраться|проехать)|новост\w*)\b"
 SIMPLE = {"pause": "пауза", "resume": "продолжи", "next_track": "следующий трек", "minimize_all": "сверни все окна",
           "screenshot": "сделай скриншот", "lock": "заблокируй компьютер", "microphone_off": "выключи микрофон"}
 
@@ -58,8 +62,10 @@ def _site(value: str, said: str):
     name = quick.clean(value).removeprefix("сайт ").strip()
     host = re.sub(r"^https?://|^www\.|/.*$", "", name)
     known = next((url for url in quick.SITES.values() if url == host or url.endswith("." + host)), None)
-    if name in quick.SITES:
+    if name in quick.SITES and quick.SITES[name] != "google.com":
         return quick.SITES[name]
+    if known == "google.com" and not re.search(r"гугл|google|поисковик", said, re.I):
+        return None  # маленькая модель отвечает так, когда не знает, что выбрать
     if known:
         return known
     if re.fullmatch(r"(?:[a-z\d-]+\.)+[a-z]{2,}", host) and host in said.lower():
@@ -69,7 +75,7 @@ def _site(value: str, said: str):
     return None
 
 
-def _google(query: str) -> str:
+def google(query: str) -> str:
     tools.execute("open_url", {"url": "google.com/search?" + urlencode({"q": query})}, "")
     return "Открываю результаты поиска."
 
@@ -96,7 +102,7 @@ def run(action: str, value: str, said: str) -> str | None:
     if not value or action not in ACTIONS or action == "none":
         return None
     if action == "google":
-        return _google(value)
+        return google(value)
     if action == "youtube":
         return tools.execute("youtube_play", {"query": value}, "") and "Включаю видео."
     if action == "close_app":
@@ -107,22 +113,42 @@ def run(action: str, value: str, said: str) -> str | None:
     if url := _site(value, said):  # «open_app YouTube» — тоже сайт
         tools.execute("open_url", {"url": url}, "")
         return "Открываю."
-    return _google(value) if action == "open_site" else "Не нашёл такую программу."
+    return google(value) if action == "open_site" else "Не нашёл такую программу."
+
+
+HOME = re.compile(r"\b(?:включи|выключи|зажги|погаси|открой|закрой)\b.*\b(?:свет|ламп\w+|люстр\w+|кондиционер\w*|чайник\w*|штор\w*|вентилятор\w*|"
+                  r"розетк\w+|обогревател\w+|пылесос\w*|увлажнител\w+)\b", re.I)
 
 
 def perform(said: str) -> str | None:
     """Подобрать и выполнить действие. None — это не команда из списка."""
     if FORBIDDEN.search(said):
         return None
-    try:
-        choice = offline.pilot_step(PROMPT, {"role": "user", "content": f"«{said[:300]}»"}, SCHEMA)
-        action, value = str(choice["action"]), str(choice.get("value", ""))
-    except Exception as e:  # noqa: BLE001
-        log.warning("Qwen не выбрала действие (%s)", type(e).__name__)
-        return None
-    log.info("Qwen выбрала действие: %s", action)
-    try:
-        return run(action, value, said)
-    except Exception as e:  # noqa: BLE001
-        log.warning("Действие %s не выполнено: %s", action, type(e).__name__)
-        return "Не получилось выполнить команду."
+    if HOME.search(said):  # сюда доходит, только если умный дом такого устройства не знает
+        return "Такого устройства я не вижу. Умный дом можно подключить: скажите «открой подключения»."
+    def qwen():
+        return offline.pilot_step(PROMPT, {"role": "user", "content": f"«{said[:300]}»"}, SCHEMA)
+
+    def own():
+        return own_ai.choose(PROMPT, f"«{said[:300]}»", SCHEMA)
+
+    order = [("Qwen", qwen)]
+    if own_ai.ready():  # свой ИИ выбирает из того же закрытого списка, прав у него не больше
+        order.insert(0 if own_ai.always() else 1, ("Свой ИИ", own))
+    for name, chooser in order:
+        try:
+            choice = chooser()
+            action, value = str(choice["action"]), str(choice.get("value", ""))
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s: действие не выбрано (%s)", name, type(e).__name__)
+            continue
+        if action == "none" and re.search(LIVE, said):
+            action, value = "google", said.strip(" ?!.")  # «что идёт в кино»: ответ бывает только в интернете
+        log.info("%s: действие %s", name, action)
+        try:
+            if done := run(action, value, said):
+                return done
+        except Exception as e:  # noqa: BLE001 - действие могло начаться, вторая модель его не повторяет
+            log.warning("Действие %s не выполнено: %s", action, type(e).__name__)
+            return "Не получилось выполнить команду."
+    return None

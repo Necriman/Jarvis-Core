@@ -337,6 +337,7 @@ _FEMININE = re.compile(r"\b(\d+)(?= (?:минут|секунд|недел|зад
 def normalize_for_silero(text: str) -> str:
     text = _MD.sub("", text)
     text = re.sub(r"https?://\S+|www\.\S+", "", text)
+    text = re.sub(r"(?<=\d)\u00a0(?=\d{3})", "", text)  # «12 046» — одно число
     text = re.sub(r"(\d)\s*°\s*C?", r"\1 градусов", text)
     text = re.sub(r"(\d)\s*%", r"\1 процентов", text)
     text = re.sub(r"(?<![\w])\+(?=\d)", "плюс ", text)

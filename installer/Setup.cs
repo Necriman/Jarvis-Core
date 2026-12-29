@@ -12,7 +12,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Jarvis Core Setup")]
 [assembly: AssemblyCompany("tonnelbusiness & ibodullosafarovv")]
 [assembly: AssemblyProduct("Jarvis Core")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 internal sealed class Setup : Form
 {
@@ -167,7 +167,7 @@ internal sealed class Setup : Form
         if (!String.Equals(Application.ExecutablePath,exe,StringComparison.OrdinalIgnoreCase)) File.Copy(Application.ExecutablePath,exe,true);
         using (var key = Registry.CurrentUser.CreateSubKey(uninstallKey)) {
             key.SetValue("DisplayName","Jarvis Core");
-            key.SetValue("DisplayVersion","1.2.0");
+            key.SetValue("DisplayVersion","1.3.0");
             key.SetValue("Publisher","tonnelbusiness & ibodullosafarovv");
             key.SetValue("DisplayIcon",Path.Combine(folder,"Jarvis.exe"));
             key.SetValue("InstallLocation",folder);

@@ -398,6 +398,18 @@ def save_screenshot() -> str:
     return f"Снимок сохранён: {path}"
 
 
+LOCKED = "Компьютер заблокирован. Разблокируйте его и повторите."
+
+
+def screen_locked() -> bool:
+    """На экране блокировки Windows не принимает ни нажатий, ни снимков экрана."""
+    desktop = _user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+    if not desktop:
+        return True
+    _user32.CloseDesktop(desktop)
+    return False
+
+
 def _click(x: int, y: int, button: str, double: bool) -> str:
     import pyautogui
 
@@ -412,6 +424,8 @@ def _type_text(text: str, press_enter: bool) -> str:
     import pyautogui
     import pyperclip
 
+    if screen_locked():
+        return LOCKED
     pyperclip.copy(text)
     pyautogui.hotkey("ctrl", "v")
     if press_enter:
@@ -530,6 +544,8 @@ if sys.platform == "win32":
         (_user32.PostMessageW, wintypes.BOOL, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM),
         (_user32.ShowWindow, wintypes.BOOL, wintypes.HWND, ctypes.c_int),
         (_user32.SetForegroundWindow, wintypes.BOOL, wintypes.HWND),
+        (_user32.OpenInputDesktop, wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
+        (_user32.CloseDesktop, wintypes.BOOL, wintypes.HANDLE),
         (_user32.FindWindowW, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR),
         (_kernel32.OpenProcess, wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD),
         (_kernel32.QueryFullProcessImageNameW, wintypes.BOOL, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,

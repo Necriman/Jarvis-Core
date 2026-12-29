@@ -176,6 +176,12 @@ struct SettingsPage: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Подключения").font(.system(size: 18, weight: .semibold))
+                    Button("Свой ИИ, коннекторы и сценарии") { session.bot("hub") }
+                        .buttonStyle(JarvisButton(.primary, height: 42))
+                        .disabled(session.botBusy || !session.ready)
+                    Text("Откроется в браузере. Там можно подключить ИИ по своему ключу, календарь, умный дом и создать свои команды.")
+                        .font(.system(size: 13)).foregroundStyle(Color.muted)
+                    Divider()
                     Link("Открыть Chrome Remote Desktop", destination: URL(string: "https://remotedesktop.google.com/access")!)
                     Text("Включите доступ на этом Mac, задайте PIN и войдите на телефоне в тот же аккаунт Google.")
                         .font(.system(size: 13)).foregroundStyle(Color.muted)

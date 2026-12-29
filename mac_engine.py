@@ -16,19 +16,22 @@ if __name__ == "__main__":
 import brain
 import common
 import daily
+import hub
+import hub_page
 import languages
 import local_actions
 import mac_tools as mac
 import mic
 import quick
 import personal_bot
+import scenes
 import talk
 import timers
 import wake
 
 CAN_DO = ("Открываю программы, сайты и видео, управляю громкостью, яркостью, музыкой и окнами, ставлю таймеры и напоминания, "
           "веду список дел, проверяю заряд, делаю снимки и читаю текст с экрана, отвечаю на вопросы. "
-          "Понимаю русский, английский и узбекский.")
+          "Понимаю русский, английский и узбекский. Скажите «создай сценарий» или «открой подключения».")
 
 
 class MacDaily(daily.Daily):
@@ -131,6 +134,12 @@ def enqueue(channel, text, stop):
 
 
 
+def in_turn(job):
+    result = Future()
+    _inbox.put((result, job, "", None))
+    return result.result(timeout=900)
+
+
 def send(kind, **payload):
     with _output:
         print(json.dumps(dict(kind=kind, **payload), ensure_ascii=False), flush=True)
@@ -227,6 +236,13 @@ def main():
         threading.Thread(target=bot.restore, daemon=True).start()
     worker = threading.Thread(target=dispatch, args=(assistant,), daemon=True)
     worker.start()
+
+    def run_scene(scene):
+        # Окном Mac управляет только основной поток службы, поэтому сценарий встаёт в общую очередь
+        return in_turn(lambda: scenes.run(scene, lambda step: assistant.step("app", step)))
+
+    hub_page.BOT, hub_page.RUN = bot, run_scene
+    hub.start(run_scene, lambda text: snapshot("alarm", text))
     for line in sys.stdin:
         try:
             message = json.loads(line)
@@ -245,6 +261,8 @@ def main():
 
 
 def manage_bot(bot, message):
+    if message.get("action") == "hub":
+        return send("bot", text=hub_page.show())
     result = bot.manage(message.get("action"), message.get("value", ""))
     send("bot", text=result["text"])
 
@@ -256,7 +274,7 @@ def dispatch(assistant):
             result, channel, text, stop = message
             if result.set_running_or_notify_cancel():
                 try:
-                    result.set_result(personal_bot.command(assistant, channel, text, stop))
+                    result.set_result(channel() if callable(channel) else personal_bot.command(assistant, channel, text, stop))
                 except Exception as exc:
                     result.set_exception(exc)
                 snapshot("sync")

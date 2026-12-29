@@ -4,6 +4,7 @@
 Команда — строка таблицы RULES: как её говорят и что она делает. Срабатывает первая подходящая."""
 import logging
 import re
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -225,7 +226,13 @@ RULES = [(re.compile(pattern), plan) for pattern, plan in (
     (rf"(?:сделай )?(?:музыку |звук |видео |громкость )?{A_BIT}(?:по)?тише(?: музыку| звук| видео)?{BY}|"
      rf"(?:убавь|сбавь|(?:{LESS}) (?:громкость|звук|музыку)){BY}", lambda m: _louder(False, m[1] or m[2])),
     (r"(?:выключи|отключи|убери|заглуши) звук|без звука", lambda m: ((lambda: tools.mute(True)), None)),
-    (r"(?:включи|верни) звук", lambda m: ((lambda: tools.mute(False)), None)),
+    (r"(?:включи|верни) звук(?: обратно| снова)?", lambda m: ((lambda: tools.mute(False)), None)),
+    (r"(?:слишком|очень|больно) громко(?:,? сделай (?:по)?тише)?", lambda m: _louder(False, None)),
+    (r"(?:слишком|очень|совсем) тихо(?:,? сделай (?:по)?громче)?|(?:ничего |почти |плохо )?не слышно(?: ничего)?(?:,? сделай (?:по)?громче)?|плохо слышно",
+     lambda m: _louder(True, None)),
+    (r"(?:слишком|очень) ярко|(?:экран )?(?:слепит|режет) глаза?", lambda m: _brighter(False, "20")),
+    (r"(?:слишком|очень) темно|(?:ничего |плохо )не видно на экране", lambda m: _brighter(True, "20")),
+    (r"перемотай (вперед|назад)(?: на (.+))?", lambda m: _seek(m)),
     (r"как(?:ая|ой) (?:сейчас |у меня )?(?:громкость|звук)(?: сейчас)?", lambda m: ((lambda: tools.volume_text()), None)),
     # микрофон
     (r"(?:выключи|отключи|заглуши|убери) (?:свой )?микрофон(?: на (.+))?|(?:не|перестань|хватит) (?:меня )?слуша(?:й|ть)(?: меня)?(?: (.+))?",
@@ -255,6 +262,7 @@ RULES = [(re.compile(pattern), plan) for pattern, plan in (
 VIDEO = re.compile(r"(?:включи|поставь|найди|покажи|открой|запусти) (?:видео|видос|ролик)\w*(?: про| о| об| с)? (.+)")
 NEWEST = re.compile(r"(?:включи|поставь|найди|покажи|открой|запусти) (?:самое )?(?:последнее|новое|свежее) (?:видео|видос|ролик) "
                     r"(?:от |у |на канале |с канала )?(.+)")
+SONG = re.compile(r"(?:включи|поставь|вруби|сыграй) ((?:песн[юия]|трек|клип|композицию) .+|музыку (?!на )(?:для|из|от|группы|про) .+|.+ на (?:ютубе|youtube))")
 SEARCH = re.compile(r"(?:найди|поищи) (?:(?:в|на) (гугле|google|ютубе|youtube) (.+)|(.+?) (?:в|на) (гугле|google|ютубе|youtube))")
 CLOSE = re.compile(r"(?:закрой) (?:приложение |программу |окно )?(.+)")
 MINIMIZE = re.compile(r"сверни (?:приложение |программу |окно )?(.+)")
@@ -280,6 +288,21 @@ def _site(name: str) -> str | None:
     return SITES.get(name) or (name if re.fullmatch(r"(?:[a-z\d-]+\.)+[a-z]{2,}", name) else None)
 
 
+_UP_TO = {"пяти": 5, "десяти": 10, "пятнадцати": 15, "двадцати": 20, "тридцати": 30, "сорока": 40, "пятидесяти": 50, "шестидесяти": 60,
+          "семидесяти": 70, "восьмидесяти": 80, "девяноста": 90, "ста": 100}
+
+
+def _seek(m):
+    seconds = when.duration(m[2] or "") or 10
+    key = "right" if m[1].startswith("впер") else "left"
+
+    def press():
+        for _ in range(min(60, max(1, round(seconds / 5)))):  # стрелка перематывает на пять секунд
+            answer = tools.navigate(key)
+        return answer
+    return press, None if sys.platform == "darwin" else "Перемотал."
+
+
 def _plan(cmd: str):
     """Разобрать одну простую команду. Вернуть (действие, ответ) или None, если это задача для мозга."""
     if cmd in GREETINGS:
@@ -288,7 +311,7 @@ def _plan(cmd: str):
         return _press(KEY_FOR_PHRASE[cmd])
     if _word_request(cmd):
         return _tool("word_new_document", "Открываю новый документ в Ворде.")
-    numbers = when.digits(cmd)
+    numbers = when.digits(re.sub(rf"\bдо ({'|'.join(_UP_TO)})(?: (пяти))?\b", lambda m: f"до {_UP_TO[m[1]] + (5 if m[2] else 0)}", cmd))
     for pattern, plan in RULES:
         if m := pattern.fullmatch(numbers):
             return plan(m)
@@ -304,6 +327,12 @@ def _plan(cmd: str):
         return _tool("open_url", "Открываю результаты поиска.", url=url)
     if m := NEWEST.fullmatch(cmd):
         return (lambda: tools.youtube_newest(m[1])), "Включаю новое видео."
+    if re.fullmatch(r"как (?:у тебя |твои |ваши |у вас )?дела(?: у тебя)?(?: сегодня)?", cmd):
+        return _say("Всё в порядке, спасибо. Чем помочь?")
+    if (m := re.fullmatch(r"(?:хочу |давай )?послуша(?:ть|ем) (.+)", cmd)):
+        return _tool("youtube_play", "Включаю.", query=m[1])
+    if m := SONG.fullmatch(cmd):
+        return _tool("youtube_play", "Включаю.", query=m[1])
     if m := VIDEO.fullmatch(cmd):
         return _tool("youtube_play", "Включаю видео.", query=m[1])
     for pattern, name, reply, args in ((CLOSE, "close_app", "Закрываю.", {}),
@@ -311,6 +340,8 @@ def _plan(cmd: str):
                                        (SWITCH, "focus_window", "Переключаюсь.", {})):
         if (m := pattern.fullmatch(cmd)) and m[1] not in CONTEXT_TARGETS and tools._find_windows(m[1]):
             return _tool(name, reply, name=m[1], **args)
+    if (m := re.fullmatch(r"(?:нужен|нужна|нужны|нужно открыть|хочу открыть) (.+)", cmd)) and (_site(m[1]) or not NOT_APPS.search(m[1]) and tools.find_app(m[1])):
+        cmd = "открой " + m[1]
     if m := OPEN.fullmatch(cmd):
         verb, target = m[1], m[2]
         folder = target.removeprefix("папку ")

@@ -82,6 +82,17 @@ def local_ip() -> str:
     return ip if ip.startswith(("192.168.", "10.", "172.")) else ""
 
 
+def fix_keyboard() -> None:
+    """pyautogui узнаёт коды клавиш один раз, по раскладке на момент запуска. При русской раскладке латинских букв
+    в ней нет, и Ctrl+V, Ctrl+C, Ctrl+W молча не нажимались. Код клавиши от раскладки не зависит — задаём сами."""
+    from pyautogui import _pyautogui_win as win
+
+    for char in "abcdefghijklmnopqrstuvwxyz0123456789":
+        win.keyboardMapping[char] = ord(char.upper())
+    win.keyboardMapping.update({"-": 0xBD, "=": 0xBB, "+": 0x1BB, ",": 0xBC, ".": 0xBE, "/": 0xBF, "`": 0xC0, ";": 0xBA,
+                                "[": 0xDB, "]": 0xDD, "\\": 0xDC, "'": 0xDE})
+
+
 # ---------- русские слова ----------
 
 def plural(n: int, one: str, few: str, many: str) -> str:
@@ -104,3 +115,14 @@ def span(seconds: float) -> str:
 def day_name(day) -> str:
     """«четверг, 24 декабря»."""
     return f"{WEEKDAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]}"
+
+
+def tls():
+    """Проверка сертификатов. Собранная программа на Mac может не знать, где их список, тогда берём системный."""
+    import ssl
+    import sys
+
+    context = ssl.create_default_context()
+    if sys.platform == "darwin" and not context.cert_store_stats()["x509_ca"]:
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context

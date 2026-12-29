@@ -83,6 +83,12 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         assert off["listen"] == "no" and "ещё" not in off["text"], off
         single = ask(ru="джарвис который час", en="", uz="", **voice)[-1]
         assert single["listen"] == "no" and "ещё" not in single["text"], single
+        assert "Запомнил" in ask("Создай сценарий начинаем работу: сделай громкость 30, скажи хорошего дня")[-1]["text"]
+        scene = ask("Начинаем работу", "Громкость 30%.")
+        assert scene[0]["action"] == "setVolume" and "хорошего дня" in scene[-1]["text"], scene
+        assert "начинаем работу" in ask("мои сценарии")[-1]["text"]
+        assert "ничего не отправлял" in ask("что ты отправлял в интернет")[-1]["text"]
+        assert "не подключён" in ask("спроси мой ии почему небо голубое")[-1]["text"]
         sky = ask("Почему небо голубое?", "Рассеяние света.")
         assert sky[0]["action"] == "chat" and sky[-1]["text"] == "Рассеяние света.", sky
         child.stdin.close()

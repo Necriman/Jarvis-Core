@@ -135,6 +135,7 @@ _UZBEK = [(re.compile(p), r) for p, r in (
     (rf"mikrofon{_CASE} (?:o'chir\w*|och[ai]r)", "выключи микрофон"), (rf"mikrofon{_CASE} yoq\w*", "включи микрофон"),
     (r"(?:musiqa|video|qo'shiq)(?:ni)? to'?xtat\w*|pauza|to'xta", "пауза"),
     (r"(?:musiqa|video|qo'shiq)(?:ni)? davom ett?ir\w*|davom et\w*", "продолжи"),
+    (r"(?:musiqa|qo'shiq)(?:ni)? (?:qo'y\w*|yoq\w*)", "включи видео музыка"),
     (r"keyingi(?: qo'shiq| video)?", "следующий трек"), (r"oldingi(?: qo'shiq| video)?", "предыдущий трек"),
     (r"(?:hozir )?soat (?:necha|nechi)(?: bo'ldi)?", "который час"),
     (r"(\d+) (daqiqa|minut|soat|sekund|soniya)(?:ga|lik)? taymer(?: (?:qo'?y\w*))?|taymer(?:ni)? (\d+) (daqiqa|minut|soat|sekund|soniya)(?:ga)?(?: qo'?y\w*)?",

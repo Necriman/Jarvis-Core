@@ -12,9 +12,11 @@ import time
 
 import config
 import daily
+import desktop_link
 import dictation
 import events
 import languages
+import local_actions
 import mic
 import quick
 import speaker
@@ -131,8 +133,11 @@ def _listen_for_command(stt, listener, tray) -> str | None:
             t0 = time.monotonic()
             command = _strip_leading_wake(stt.transcribe_command(command_audio, save_debug=verified))
         if not verified and named and speaker.plausible(audio):
-            foreign = not re.search(r"[а-яё]", command, re.I) and not languages.is_command(command)
-            if (foreign or NEEDS_SURE_VOICE.search(command)) and not daily.KEEP_ON.fullmatch(quick.clean(command)):
+            # Чужая речь иногда распознаётся парой нерусских слов. Целую фразу после ясного «Джарвис» принимаем,
+            # кроме опасных слов: русский список NEEDS_SURE_VOICE английского и узбекского не знает.
+            foreign = (not re.search(r"[а-яё]", command, re.I) and not languages.is_command(command)
+                       and (len(command.split()) < 3 or bool(local_actions.FORBIDDEN.search(command))))
+            if (foreign or NEEDS_SURE_VOICE.search(command) or desktop_link.parse(command)) and not daily.KEEP_ON.fullmatch(quick.clean(command)):
                 listener.result = "speaker_rejected"
                 log.info("Не выполнил: для такой команды нужен уверенно узнанный голос")
                 tray.notice("Повторите ближе к микрофону")
@@ -206,7 +211,7 @@ def _may_follow(command: str, listener, casual: bool) -> bool:
     в свободной беседе принимаем лишь понятные команды и вопросы, иначе за хозяина ответил бы телевизор."""
     if not command:
         return False
-    if not listener.followup_sure and NEEDS_SURE_VOICE.search(command):
+    if not listener.followup_sure and (NEEDS_SURE_VOICE.search(command) or desktop_link.parse(command)):
         log.info("Не выполнил: для такой команды нужен уверенно узнанный голос")
         return False
     return not casual or config.SPEAKER_PROFILE.exists() or talk.clear(command)
@@ -338,6 +343,7 @@ def main() -> None:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # чтобы клики попадали точно на экранах с масштабом
     except Exception:  # noqa: BLE001
         pass
+    import common
     import tools
     import tray
     import offline
@@ -345,6 +351,7 @@ def main() -> None:
     from brain import Brain
     from speech import SpeechToText, TextToSpeech, _load_settings as speech_settings
 
+    common.fix_keyboard()
     mic.restore(speech_settings().get("mic_off"))
     tray.start()
     tray.set_state("thinking")

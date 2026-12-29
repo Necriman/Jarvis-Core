@@ -402,7 +402,7 @@ class JarvisApp(ctk.CTk, DesktopSession):
         dialog = ctk.CTkToplevel(self, fg_color=SURFACE)
         dialog.title("Подключения")
         dialog.transient(self)
-        dialog.geometry("540x480")
+        dialog.geometry("540x570")
         dialog.grab_set()
         body = ctk.CTkFrame(dialog, fg_color=SURFACE)
         body.pack(fill="both", expand=True, padx=24, pady=20)
@@ -410,6 +410,12 @@ class JarvisApp(ctk.CTk, DesktopSession):
         def note(text):
             self._label(body, text, 14, SECONDARY, wraplength=478, justify="left").pack(anchor="w", pady=(4, 10))
 
+        self._label(body, "Свой ИИ, коннекторы и сценарии", 20, INK, True).pack(anchor="w")
+        note("Подключите ИИ по своему ключу, календарь, умный дом и другие сервисы. Создайте свои команды из нескольких действий.")
+        button(body, "Открыть страницу подключений", lambda: self._session_request(
+            "/hub", {}, lambda result: result or dialog.winfo_exists() and status.configure(
+                text="Служба не отвечает. Проверьте запуск Jarvis."), timeout=15), width=270, height=38, style="primary").pack(anchor="w")
+        tk.Frame(body, bg=LINE, height=1).pack(fill="x", pady=14)
         self._label(body, "Личный Telegram-бот", 20, INK, True).pack(anchor="w")
         note("Создайте отдельного бота командой /newbot у @BotFather. Вставьте токен сюда. Владелец сможет читать экран и управлять компьютером.")
         entry = ctk.CTkEntry(body, placeholder_text="Токен бота", show="*", height=38, fg_color=FIELD, text_color=INK)

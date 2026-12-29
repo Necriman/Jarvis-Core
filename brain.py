@@ -2,12 +2,16 @@
 import logging
 import re
 import threading
+import time
 
 import daily
 import desktop_link
+import facts
+import hub
 import languages
 import local_actions
 import offline
+import own_ai
 import pilot
 import power
 import quick
@@ -15,14 +19,20 @@ import screen_reader
 import tools
 
 log = logging.getLogger("jarvis.brain")
+BUSY_WAIT = 15  # сколько команда ждёт, пока закончится предыдущая, прежде чем отказаться
 REPEAT = re.compile(r"повтори(?: (?:это|еще раз|ответ|последн\w+))?|что ты (?:только что )?(?:сказал|ответил)|"
                     r"(?:я )?не (?:расслышал|услышал)(?:,? повтори)?")
+
+SEARCH_IT = re.compile(r"(?:да|давай|ага|конечно|поищи|найди|ищи|погугли|открой)(?:,? (?:да|давай|поищи|найди|ищи|это|ответ|конечно))*(?: (?:в|на) (?:интернете|гугле|сети))?")
 
 
 class Brain:
     def __init__(self):
         self.daily = daily.Daily()
         self.links = desktop_link.Links()
+        self.hub = hub.Hub()
+        self.facts = facts.Facts()
+        self._unanswered = {}  # канал -> (до какого времени, вопрос): Джарвис предложил поискать его в интернете
         self.local = offline.Dialog()
         self.pilot = pilot.Pilot()
         self._last_reply = {}
@@ -31,6 +41,10 @@ class Brain:
 
     def reset(self, channel):
         self.links.cancel(channel)
+        self.hub.cancel(channel)
+        self.facts.cancel(channel)
+        self._unanswered.pop(channel, None)
+        own_ai.reset(channel)
         if channel == "voice":
             self.pilot.stop()
         with self._lock:
@@ -40,6 +54,7 @@ class Brain:
 
     def cancel(self, channel):
         self.links.cancel(channel)
+        self.hub.cancel(channel)
         power.forget()
         if channel == "voice":
             self.pilot.stop()
@@ -50,10 +65,27 @@ class Brain:
         if (direct := self.links.route(channel, text, self)) is not None:
             self._last_reply[channel] = direct
             return direct
+        # Подтверждение сна или выключения важнее коннекторов: его ждёт список дел
+        if not self.daily.pending.get(channel) and (own := self.hub.handle(channel, text, lambda step: self.step(channel, step))) is not None:
+            self._last_reply[channel] = own
+            return own
         text = languages.to_russian(text)  # «open YouTube», «telegramni och» → готовая русская команда
         if channel in self._last_reply and REPEAT.fullmatch(quick.clean(text)):
             return self._last_reply[channel]
         self._last_reply[channel] = reply = self._ask(channel, text, on_sentence)
+        return reply
+
+    def step(self, channel: str, text: str) -> str:
+        """Одно действие сценария. Сам сценарий отсюда не запустить: повторов по кругу не будет."""
+        if (reply := self.links.route(channel, text, self)) is None:
+            reply = self.hub.connectors.handle(channel, text)
+        if reply is None:
+            reply = self._ask(channel, languages.to_russian(text), None)
+        if reply.rstrip().endswith("?"):  # спрашивать некого, вопрос не должен ждать чужого «да»
+            self.links.cancel(channel)
+            self.hub.connectors.cancel(channel)
+            with self._lock:
+                self.daily.cancel(channel)
         return reply
 
     def _ask(self, channel: str, text: str, on_sentence) -> str:
@@ -76,7 +108,8 @@ class Brain:
             if re.fullmatch(r"который час|сколько времени|тише|громче|пауза|громкость (?:100|\d{1,2})", quick.clean(text)):
                 if answer := quick.try_handle(text):
                     return answer
-            return "Компьютер занят другой командой. Повторите запрос после её завершения."
+            if not self._lock.acquire(timeout=BUSY_WAIT):
+                return "Компьютер занят другой командой. Повторите запрос после её завершения."
         try:
             result = self.daily.handle(channel, text)
             if result is not None:
@@ -92,16 +125,52 @@ class Brain:
             self._lock.release()
         if channel not in ("voice", "app"):
             return "Доступно только в локальном приложении."
+        return self.think(channel, text, on_sentence)
+
+    def think(self, channel: str, text: str, on_sentence=None) -> str:
+        """Всё, для чего нет готовой команды: точный ответ, действие из списка, факт из Википедии, разговор."""
         if (able := local_actions.ability(text)) is not None:
             return able
-        command = offline.needs_tools(text) and not (screen_reader.intent(text) or offline.LOCAL.fullmatch(text.strip()))
+        until, question = self._unanswered.pop(channel, (0, ""))
+        if until > time.monotonic() and SEARCH_IT.fullmatch(quick.clean(text)):
+            return local_actions.google(question)
+        local_only = bool(offline.LOCAL.fullmatch(text.strip()))
+        screen = screen_reader.intent(text)
+        if not screen and not local_only and (exact := self.facts.handle(channel, text)):
+            self.local.remember(channel, text, exact)
+            return exact
+        command = offline.needs_tools(text) and not (screen or local_only)
+        # Экран всегда разбирает только Qwen: снимок не уходит с компьютера
+        chat = not command and not screen and not local_only
+        if chat and own_ai.always() and (own := own_ai.ask(channel, text)):
+            return own
+        if chat and not own_ai.ready() and (why := facts.risky(text)):
+            return self._offer(channel, text, why)
+        factual = not screen and not local_only and self.facts.factual(channel, text)
+        if factual and (found := self.facts.look_up(channel, text)):
+            self.local.remember(channel, text, found)
+            return found
         if command and (done := local_actions.perform(text)):
             return done
+        if factual and own_ai.ready() and (own := own_ai.ask(channel, text)):
+            return own
+        if factual and not command:  # на вопрос о фактах маленькая модель без источника выдумывает
+            return self._offer(channel, text, "Википедия просит подождать минуту." if facts.resting() else "Точного ответа у меня нет.")
         answer = self.local.respond(channel, text, on_sentence, allow_chat=True)
         if answer is None and command and not re.search(r"[а-яё]", text, re.I):
             answer = offline.answer(text)  # вопрос на английском или узбекском
         if answer is not None:
             return answer
+        if chat and self.local.refused and (done := local_actions.perform(text)):
+            return done  # «мне нужен калькулятор»: по словам — разговор, по смыслу — просьба
+        if (chat or command) and own_ai.ready():
+            return own_ai.ask(channel, text) or f"Qwen не справилась, а свой ИИ не помог. {own_ai.problem}"
         if command:
             return "Эту команду я пока не выполняю. Скажите «что ты умеешь» или включите пилот для управления экраном."
+        if self.local.refused:
+            return self._offer(channel, text)
         return "Локальная модель не ответила. Проверьте установку Qwen и Ollama."
+
+    def _offer(self, channel, text, why="Точного ответа у меня нет."):
+        self._unanswered[channel] = time.monotonic() + 60, text
+        return why + " Поискать в интернете?"

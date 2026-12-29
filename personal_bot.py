@@ -7,14 +7,26 @@ import threading
 import time
 
 import bot_vault
+import common
 import desktop_link
+import languages
+import own_ai
 
+LATE = 60       # команда шла дольше — сначала спросить: пока не было связи, она могла стать ненужной
+LATE_ANSWER = 300
+BUSY_WAIT = 15  # сколько ждать, пока закончится другая команда
+# С телефона недоступно, даже если попросил хозяин: рядом с компьютером его может не быть.
+BLOCKED = re.compile(r"\b(?:(?:выключ|перезагруз|усып)\w* (?:компьютер|комп|ноутбук|ноут|пк|мак|систему)|спящ\w+|пилот\w*|"
+                     r"power ?shell|пауэ?р ?шелл?|терминал\w*|cmd|командн\w+ строк\w+|консол\w*|микрофон\w*|диктовк\w*|"
+                     r"пиши|печатай)\b", re.I)
 TOKEN = re.compile(r"[1-9][0-9]{4,15}:[\w-]{30,120}", re.ASCII)
 HELP = ("Jarvis подключён. Напишите команду или пришлите голосовое до минуты.\n"
-        "«Напиши в Клауде: составь план встречи» — только черновик.\n"
+        "«Открой Chrome», «Сверни все окна», «Включи видео про горы», «Найди погоду».\n"
+        "«Напиши в Клауде: составь план встречи» — черновик, затем ответьте «отправь».\n"
         "«Добавь задачу купить кофе», «Напомни через 10 минут проверить отчёт».\n"
         "/brief текст — итоги встречи в Qwen\n"
         "/today — планы на день · /tasks — задачи\n/status — состояние ПК · /desktop — удалённый экран\n"
+        "«Мои сценарии», «создай сценарий» — свои команды из нескольких действий\n"
         "/reset — сбросить диалог · /panel — пульт")
 PANEL = {"keyboard": [["Тише", "Пауза", "Громче"], ["Предыдущий трек", "Следующий трек"],
                       ["Открытые окна", "Прочитай экран"], ["Планы на сегодня", "Мои задачи", "Таймеры"],
@@ -30,7 +42,7 @@ class Failed(Exception):
 def request(token, method, **fields):
     """Без прокси, перенаправления и записи URL с токеном в журнал."""
     download = method.startswith("file/")
-    connection = http.client.HTTPSConnection("api.telegram.org", timeout=22 if method == "getUpdates" else 8)
+    connection = http.client.HTTPSConnection("api.telegram.org", timeout=22 if method == "getUpdates" else 8, context=common.tls())
     try:
         if download:
             path = method[5:]
@@ -55,8 +67,9 @@ def request(token, method, **fields):
         connection.close()
 
 
-def command(brain, channel, text, stop):
-    """Никаких строк из Telegram в системную оболочку. Модель отвечает только текстом."""
+def command(brain, channel, text, stop, whole=True):
+    """Никаких строк из Telegram в системную оболочку. Модель отвечает текстом или выбирает действие из списка."""
+    import local_actions
     import offline
     import quick
     import wake
@@ -80,10 +93,16 @@ def command(brain, channel, text, stop):
         return "Пилот занят. Дождитесь завершения."
     if reply := brain.links.route(channel, text, brain):
         return reply
+    if whole and not BLOCKED.search(text) and (reply := brain.hub.handle(
+            channel, text, lambda step: command(brain, channel, step, stop, whole=False))) is not None:
+        return reply
+    if not whole and (reply := brain.hub.connectors.handle(channel, text)) is not None:
+        return reply
     if not brain._lock.acquire(timeout=.25):
         if quick.clean(text) in {"который час", "сколько времени", "пауза", "тише", "громче"}:
             return quick.try_handle(text) or "Не удалось выполнить команду."
-        return "Компьютер занят другой командой. Повторите запрос."
+        if not brain._lock.acquire(timeout=BUSY_WAIT):
+            return "Компьютер занят другой командой. Повторите запрос."
     try:
         if stop.is_set():
             return ""
@@ -91,19 +110,19 @@ def command(brain, channel, text, stop):
         if reply is not None:
             return reply
         cmd = quick.clean(text)
-        allowed = (r"тише|громче|громкость (?:100|[1-9]?\d)(?: ?%)?|пауза|продолжи|"
-                   r"(?:следующий|предыдущий) трек|(?:поставь )?таймер на [\w ]{1,60}|"
-                   r"(?:который час|сколько времени)|открой (?:ютуб|телеграм|калькулятор|браузер|spotify|спотифай)")
-        if re.fullmatch(allowed, cmd):
-            if result := quick.try_handle(text):
-                return result
+        if BLOCKED.search(cmd):
+            return "Этого я по Telegram не делаю. Для ручного управления откройте /desktop."
+        if not local_actions.FORBIDDEN.search(text) and (result := quick.try_handle(text)):
+            return result
     finally:
         brain._lock.release()
     if cmd in {"прочитай экран", "что на экране", "что у меня на экране", "опиши экран"}:
         return brain.local.respond(channel, text) or "Не удалось прочитать экран. Проверьте разрешения."
-    if offline.needs_tools(text) and not offline.LOCAL.fullmatch(text.strip()):
+    # Действия — только из закрытого списка: удаления, выключения и отправки сообщений в нём нет.
+    reply = brain.think(channel, languages.to_russian(text))
+    if reply.startswith("Эту команду я пока"):
         return "Такой команды на пульте нет. Для ручного управления откройте /desktop."
-    return brain.local.respond(channel, text) or "Локальная модель не ответила. Проверьте Qwen."
+    return reply
 
 
 class Session:
@@ -113,6 +132,7 @@ class Session:
         self.expires = time.monotonic() + 300
         self.tries = 0
         self.offset = -1
+        self.late = "", 0.0  # опоздавшая команда ждёт «да» до этого времени
         self.stop = threading.Event()
         self.error = ""
 
@@ -152,7 +172,9 @@ class Bot:
             try:
                 record = bot_vault.vault("load")
                 if record and TOKEN.fullmatch(record["token"]) and int(record["owner"]) > 0:
-                    self._launch(Session(**record))
+                    session = Session(**record)
+                    session.offset = 0  # что пришло, пока компьютер был выключен, не выбрасываем: спросим хозяина
+                    self._launch(session)
             except Exception:
                 self.problem = "Не удалось прочитать ключ бота. Проверьте хранилище и переподключите бота."
 
@@ -231,10 +253,13 @@ class Bot:
         if (s.stop.is_set() or not isinstance(uid, int) or uid <= 0 or sender.get("is_bot")
                 or chat.get("type") != "private" or chat.get("id") != uid
                 or "forward_origin" in message or "via_bot" in message
-                or not -10 <= time.time() - message.get("date", 0) <= 60):
+                or time.time() - message.get("date", 0) < -10):
             return
         text = message.get("text", "").strip()
+        waited = time.time() - message.get("date", 0)
         if not s.owner:
+            if waited > LATE:
+                return
             if not re.fullmatch(r"/start [0-9a-f]{12}", text):
                 return
             with self.lock:
@@ -261,16 +286,18 @@ class Bot:
         if not text and not voice:
             return
 
-        def typing():
-            if not s.stop.is_set():
+        done = threading.Event()
+
+        def typing():  # «печатает…» держится пять секунд, обновляем до конца команды
+            pause = .65
+            while not done.wait(pause) and not s.stop.is_set():
+                pause = 4
                 try:
                     request(s.token, "sendChatAction", chat_id=uid, action="typing")
                 except Exception:
                     pass
 
-        indicator = threading.Timer(.65, typing)
-        indicator.daemon = True
-        indicator.start()
+        threading.Thread(target=typing, name="bot-typing", daemon=True).start()
         try:
             if voice:
                 if voice.get("duration", 61) > 60 or voice.get("file_size", 0) > 4_000_000:
@@ -282,13 +309,23 @@ class Bot:
                 text = self.transcribe(audio).strip()
                 if not text:
                     return s.reply("Не расслышал. Повторите команду.")
-            if s.stop.is_set() or time.time() - message["date"] > 60:
+            if s.stop.is_set():
                 return
+            (late, until), s.late = s.late, ("", 0.0)
+            if waited > LATE:
+                s.late = text, time.monotonic() + LATE_ANSWER
+                return s.reply(f"Команда дошла с опозданием: «{text[:300]}».\nВыполнить её сейчас? Ответьте «да».")
+            if late and time.monotonic() < until:
+                answered = text.lower().strip(" .!")
+                if answered in ("нет", "не надо", "отмена"):
+                    return s.reply("Хорошо, не выполняю.")
+                if answered in ("да", "выполни", "выполняй", "давай"):
+                    text = late
             answer = self.execute(f"telegram:{uid}", text, s.stop)
             if voice:
                 answer = "Расслышал «" + text + "»\n" + answer
         except Exception:
             answer = "Не удалось обработать команду. Проверьте результат на компьютере."
         finally:
-            indicator.cancel()
+            done.set()
         s.reply(answer)

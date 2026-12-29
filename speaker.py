@@ -1,4 +1,8 @@
-"""Локальная проверка диктора. В профиле хранится только средний вектор WeSpeaker."""
+"""Локальная проверка диктора. Хранятся только векторы WeSpeaker: профиль из трёх образцов и уточнение к нему.
+
+Профиль записан вблизи микрофона, и тот же голос издалека или другим тоном давал сходство 0,28–0,38 при пороге 0,40:
+команда проходила через раз. Поэтому профиль уточняется уверенно узнанными фразами. На 40 записях хозяин поднялся
+до 0,50–0,70, а чужие голоса остались не выше 0,25."""
 import hashlib
 import logging
 import threading
@@ -71,13 +75,48 @@ def embedding(pcm: bytes, enrolling=False):
 SOFT_SIMILARITY = float(config._env("JARVIS_SPEAKER_SOFT", "0.25") or 0.25)
 
 
+LEARN_FROM = 0.50   # учимся только на фразах, которые и без уточнения узнаны с запасом, иначе профиль уплывёт к чужому
+LEARN_SECONDS = 1.5
+LEARN_KEEP = 40
+_learning = threading.Lock()
+
+
+def _learned_file():
+    return config.SPEAKER_PROFILE.with_name(config.SPEAKER_PROFILE.stem + "_learned.npy")
+
+
+def _learned():
+    try:
+        vectors = np.load(_learned_file(), allow_pickle=False)
+        return vectors if vectors.ndim == 2 and vectors.shape[1] == 256 and np.isfinite(vectors).all() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _similarity(sample) -> tuple[float, float]:
+    """Сходство с записанным профилем и с уточнённым."""
+    base = _unit(np.load(config.SPEAKER_PROFILE, allow_pickle=False))
+    vectors = _learned()
+    best = base if vectors is None or len(vectors) < 5 else _unit(base + _unit(vectors.mean(axis=0)))
+    return float(base @ sample), float(best @ sample)
+
+
+def _learn(sample) -> None:
+    with _learning:
+        vectors = _learned()
+        vectors = sample[None] if vectors is None else np.vstack([vectors, sample])[-LEARN_KEEP:]
+        tmp = _learned_file().with_suffix(".tmp")
+        with tmp.open("wb") as f:
+            np.save(f, vectors.astype("f"), allow_pickle=False)
+        tmp.replace(_learned_file())
+
+
 def plausible(pcm: bytes) -> bool:
     """Похоже на хозяина, но без уверенности. Только вместе с расслышанным именем и не для опасных команд."""
     if not config.SPEAKER_PROFILE.exists():
         return False
     try:
-        profile = _unit(np.load(config.SPEAKER_PROFILE, allow_pickle=False))
-        return float(profile @ embedding(pcm)) >= SOFT_SIMILARITY
+        return _similarity(embedding(pcm))[1] >= SOFT_SIMILARITY
     except Exception:  # noqa: BLE001
         return False
 
@@ -86,8 +125,8 @@ def accepts(pcm: bytes) -> bool:
     if not config.SPEAKER_PROFILE.exists():
         return True
     try:
-        profile = _unit(np.load(config.SPEAKER_PROFILE, allow_pickle=False))
-        score = float(profile @ embedding(pcm))
+        sample = embedding(pcm)
+        base, score = _similarity(sample)
     except Exception as exc:
         log.warning("Голос не подтверждён (%s: %s), длина %.1f с", type(exc).__name__, exc, len(pcm) / 32000)
         _keep_rejected(pcm)
@@ -96,6 +135,11 @@ def accepts(pcm: bytes) -> bool:
     log.info("Сходство голоса с профилем %.2f (порог %.2f) — %s", score, MIN_SIMILARITY, "да" if ok else "нет")
     if not ok:
         _keep_rejected(pcm)
+    elif base >= LEARN_FROM and len(pcm) >= LEARN_SECONDS * 32000:
+        try:
+            _learn(sample)
+        except OSError as exc:
+            log.warning("Профиль голоса не уточнён: %s", exc)
     return ok
 
 
@@ -133,6 +177,7 @@ class Enrollment:
         try:
             if step == -1:
                 config.SPEAKER_PROFILE.unlink(missing_ok=True)
+                _learned_file().unlink(missing_ok=True)
                 self._samples.clear()
                 return {"ok": True}
             if step == 0 or time.monotonic() > self._until:
@@ -151,6 +196,7 @@ class Enrollment:
                     with tmp.open("wb") as f:
                         np.save(f, _unit(np.mean([*self._samples, sample], axis=0)), allow_pickle=False)
                     tmp.replace(dest)
+                    _learned_file().unlink(missing_ok=True)  # уточнение относилось к прежнему профилю
                 finally:
                     tmp.unlink(missing_ok=True)
                 self._samples.clear()

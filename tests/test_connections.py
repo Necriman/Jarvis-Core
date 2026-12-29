@@ -47,8 +47,18 @@ class Pairing(unittest.TestCase):
         self.vault.assert_called_once()
         self.assertNotIn(self.secret, json.dumps(self.bot.manage("status")))
         self.handle(chat=dict(type="private", id=11), **{"from": {"id": 11}, "text": "Открытые окна"})
-        self.handle(text="Тише", date=time.time()-65)
+        self.handle(text="Громче", date=time.time()-65)  # опоздала: сначала вопрос
         self.handler.assert_not_called()
+        self.assertIn("Громче", self.api.call_args.kwargs["text"])
+        self.handle(text="не надо")
+        self.handler.assert_not_called()
+        self.handle(text="да")  # спрашивать уже не о чем — это обычная реплика
+        self.handler.assert_called_once_with("telegram:10", "да", self.s.stop)
+        self.handler.reset_mock()
+        self.handle(text="Громче", date=time.time()-65)
+        self.handle(text="Да")
+        self.handler.assert_called_once_with("telegram:10", "Громче", self.s.stop)
+        self.handler.reset_mock()
         self.handle(text="Тише")
         self.handler.assert_called_once_with("telegram:10", "Тише", self.s.stop)
         self.bot.manage("disconnect")
@@ -149,7 +159,17 @@ class RemoteTests(unittest.TestCase):
         with self.brain._lock:
             self.assertIn("Сейчас", self.brain.ask("voice", "Который час?"))
             self.assertIn("Сейчас", self.call("Который час?"))
-            self.assertIn("занят", self.call("Открой браузер"))
+            with patch.object(bot, "BUSY_WAIT", .1):
+                self.assertIn("занят", self.call("Открой браузер"))
+
+    def test_everyday_commands_work_from_telegram(self):
+        with patch.object(tools, "execute", return_value="ок") as run:
+            self.assertNotIn("нет", self.call("Сверни все окна"))
+            run.assert_called()
+        with patch.object(quick, "try_handle", return_value=None), \
+                patch("local_actions.perform", return_value="Открываю.") as choose:
+            self.assertEqual(self.call("Открой что-нибудь для рисования"), "Открываю.")
+            choose.assert_called_once()
 
     def test_no_power_or_shell(self):
         with patch.object(tools, "execute") as run, patch("power.shut_down") as shutdown:
