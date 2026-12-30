@@ -95,11 +95,11 @@ def _toggle_mic(icon, item):  # noqa: ARG001
     mic.switch(mic.is_off())
 
 
-def open_app(icon=None, item=None):  # noqa: ARG001
+def open_app(icon=None, item=None, *, tab=""):  # noqa: ARG001
     from pathlib import Path
 
     pyw = Path(sys.executable).with_name("pythonw.exe")
-    subprocess.Popen([str(pyw), str(config.BASE_DIR / "app.pyw")], cwd=str(config.BASE_DIR),
+    subprocess.Popen([str(pyw), str(config.BASE_DIR / "app.pyw"), *([f"--settings={tab}"] if tab else [])], cwd=str(config.BASE_DIR),
                      creationflags=subprocess.CREATE_NO_WINDOW)
 
 
@@ -110,6 +110,12 @@ def save_icon_file() -> None:
         sizes = (256, 128, 64, 48, 40, 32, 24, 20, 16)
         images = [_make_image(STATES["idle"][0], size) for size in sizes]
         images[0].save(path, sizes=[(size, size) for size in sizes], append_images=images[1:])
+
+
+def _setup(icon, item):  # noqa: ARG001
+    import hub_page
+
+    hub_page.show()
 
 
 def _open_log(icon, item):  # noqa: ARG001
@@ -156,6 +162,7 @@ def start() -> None:
         save_icon_file()
         menu = pystray.Menu(
             pystray.MenuItem("Открыть Джарвиса", open_app, default=True),  # двойной/обычный щелчок по значку
+            pystray.MenuItem("Настроить", _setup),
             pystray.MenuItem(lambda item: STATES[current][1], None, enabled=False),
             pystray.MenuItem("Микрофон", _toggle_mic, checked=lambda item: not mic.is_off()),
             pystray.MenuItem("Мини-сфера при разговоре", _toggle_orb, checked=lambda item: _show_orb),

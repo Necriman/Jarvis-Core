@@ -128,6 +128,10 @@ class DesktopSession:
         self._session_process = None
         self._session_started = None
         self._session_poll_after = None
+        self._session_poll_again = False
+        self._session_hidden = False
+        self._session_polls = queue.SimpleQueue()
+        threading.Thread(target=self._session_poll_loop, name="desktop-state", daemon=True).start()
         self._session_drain_after = self.after(40, self._session_drain)
         self._session_publish_status()
         self._session_poll()
@@ -136,7 +140,7 @@ class DesktopSession:
     def _session_level_loop(self):
         """Громкость микрофона / голоса Jarvis ~15 раз в секунду — для живой анимации ядра."""
         while not self._session_closed:
-            active = self._session_online and (
+            active = self._session_online and not self._session_hidden and (
                 self._session_service_state in ("listening", "speaking") or self._session_dictation
             )
             if not active:
@@ -152,6 +156,7 @@ class DesktopSession:
 
     def close_session(self):
         self._session_closed = True
+        self._session_polls.put(None)
         for schedule in (self._session_poll_after, self._session_drain_after):
             if schedule is not None:
                 self.after_cancel(schedule)
@@ -257,6 +262,12 @@ class DesktopSession:
         self._session_publish_status()
         if result is None:
             self.on_notice("Команда не получила ответа от Jarvis.")
+        elif self._session_poll_after is None:
+            # Текущий запрос мог уйти до появления ответа. Следующий запустится сразу после него.
+            self._session_poll_again = True
+        else:
+            self.after_cancel(self._session_poll_after)
+            self._session_poll()
 
     def _session_listen_done(self, result):
         if not result or not result.get("ok"):
@@ -274,9 +285,12 @@ class DesktopSession:
 
     def _session_poll(self):
         self._session_poll_after = None
-        cursor, known_token = self._session_cursor, self._session_token
+        self._session_polls.put((self._session_cursor, self._session_token))
 
-        def work():
+    def _session_poll_loop(self):
+        # Один последовательный опрос. Только UI планирует следующий после обработки событий.
+        while (request := self._session_polls.get()) is not None:
+            cursor, known_token = request
             token, state = None, None
             try:
                 token = TOKEN_FILE.read_text(encoding="utf-8").strip()
@@ -286,8 +300,6 @@ class DesktopSession:
                 pass
             changes = self._session_log.read()
             self._session_queue_result(self._session_apply_state, token, state, changes)
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _session_apply_state(self, token, state, changes):
         if state is None:
@@ -320,6 +332,8 @@ class DesktopSession:
                 if hasattr(self, "_render_status"):
                     self._render_status()
             self._session_set_microphone(bool(state.get("microphone", True)))
+            if state.get("open"):
+                self.on_open(state["open"])
             if state.get("mic_off", False) != self._session_mic_off:
                 self._session_mic_off = not self._session_mic_off
                 self.on_mic_off(self._session_mic_off)
@@ -349,7 +363,10 @@ class DesktopSession:
 
         self._session_publish_status()
         if not self._session_closed:
-            self._session_poll_after = self.after(240 if self._session_online else 550, self._session_poll)
+            self._session_hidden = self.state() in ("iconic", "withdrawn")
+            delay = 800 if self._session_hidden else 240 if self._session_online else 550
+            self._session_poll_after = self.after(0 if self._session_poll_again else delay, self._session_poll)
+            self._session_poll_again = False
 
     def _session_is_echo(self, event):
         now = time.monotonic()

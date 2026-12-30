@@ -13,8 +13,11 @@ import time
 import config
 import daily
 import desktop_link
+import halt
+import island
 import dictation
 import events
+import hotkeys
 import languages
 import local_actions
 import mic
@@ -155,6 +158,18 @@ def _listen_for_command(stt, listener, tray) -> str | None:
     return command if len(command.strip(" .,!?…")) >= 2 else None
 
 
+_stopped = threading.Event()  # эту команду остановили голосом
+
+
+def _stop_everything(brain, tts) -> None:
+    """«Джарвис, стоп»: оборвать команду и замолчать."""
+    _stopped.set()
+    tts.hush()
+    halt.stop()
+    if brain.pilot.running.is_set():
+        brain.pilot.stop()
+
+
 ACK_AFTER_SEC = 0.55
 ACK_COMMAND = f"Принял, {config.USER_TITLE}."
 ACK_QUESTION = f"Секунду, {config.USER_TITLE}."
@@ -179,31 +194,51 @@ def ask_with_ack(brain, tts, command: str, listener=None) -> tuple[str, bool]:
 
     worker = threading.Thread(target=run, name="brain", daemon=True)
     start = time.monotonic()
+    island.ask(command)
+    shown = []
     driving = listener is not None and brain.pilot.routing("voice", command)
-    if driving:
-        finished = threading.Event()
-        monitor = threading.Thread(target=listener.monitor_pilot, args=(finished, brain.pilot),
-                                   name="pilot-stop", daemon=True)
-        monitor.start()
+    finished = threading.Event()
+    _stopped.clear()
     worker.start()
+    if listener is not None:
+        monitor = threading.Thread(target=listener.watch_stop, args=(finished, driving), name="stop-word", daemon=True)
+        monitor.start()
     streamed = False
     try:
         item = sentences.get(timeout=None if driving else ACK_AFTER_SEC)
     except queue.Empty:
         is_question = command.rstrip().endswith("?") or bool(QUESTION_START.match(command))
-        tts.speak(ACK_QUESTION if is_question else ACK_COMMAND)
+        if not _stopped.is_set():
+            tts.speak(ACK_QUESTION if is_question else ACK_COMMAND)
         item = sentences.get()
     while item is not None:
         if not streamed:
             log.info("Первая фраза готова к озвучке за %.2f с", time.monotonic()-start)
         streamed = True
-        tts.speak(item)
+        shown.append(item)
+        if not _stopped.is_set() and island.worth(command, " ".join(shown)):
+            island.answer(command, " ".join(shown), more=True)
+        elif island.acted(" ".join(shown)):
+            island.hide("ask")  # дело уже делается, вопрос на экране больше не нужен
+        if not _stopped.is_set():
+            tts.speak(item)
         item = sentences.get()
     worker.join()
-    if driving:
-        finished.set()
+    finished.set()
+    if listener is not None:
         monitor.join()
+    if reply == halt.DONE:
+        streamed = False
+    _panel(command, reply)
     return reply, streamed
+
+
+def _panel(command: str, reply: str) -> None:
+    """Ответ на панель сверху. «Открываю Ютуб» показывать незачем, а сводка уже на экране."""
+    if reply != halt.DONE and island.worth(command, reply) and not island.showing("board"):
+        island.answer(command, reply)
+    else:
+        island.hide("answer" if reply == halt.DONE else "ask")
 
 
 def _may_follow(command: str, listener, casual: bool) -> bool:
@@ -229,6 +264,16 @@ def _show_listening(stt, listener, tray) -> None:
     threading.Thread(target=check, args=(listener.wake_head,), name="wake-check", daemon=True).start()
 
 
+def _hotkey(brain, tts, phrase: str) -> None:
+    """Команда по своему сочетанию клавиш: то же, что написать её в окне, но ответ звучит вслух."""
+    events.add("user", phrase, "app")
+    island.ask(phrase)
+    reply = brain.ask("app", phrase)
+    events.add("jarvis", reply, "app")
+    _panel(phrase, reply)
+    tts.speak(getattr(reply, "spoken", reply))
+
+
 def voice_loop(brain, stt, tts, listener) -> None:
     import tray
 
@@ -252,7 +297,8 @@ def voice_loop(brain, stt, tts, listener) -> None:
         talking = offered = own_question = False
         while command:
             clean = command.lower().strip(" .,!?")
-            if clean in STOP_WORDS:
+            if clean in STOP_WORDS or clean in halt.WORDS:
+                halt.stop()  # до cancel: тот ждёт, пока освободится прерванная команда
                 brain.cancel("voice")
                 tray.set_state("speaking")
                 tts.speak(f"Хорошо, {config.USER_TITLE}.")
@@ -276,6 +322,11 @@ def voice_loop(brain, stt, tts, listener) -> None:
                     reply = "Сначала настройте фильтр в разделе «Мой голос»."
             else:
                 reply, streamed = ask_with_ack(brain, tts, command, listener)
+            if reply == halt.DONE:
+                events.add("jarvis", reply, "voice")
+                tray.set_state("speaking")
+                tts.speak(reply)
+                break
             more, question = talk.after_reply(reply, command, talking, offered, time.monotonic() - started)
             if dictation.REQUEST.is_set() or mic.is_off() or brain.pilot.active():
                 question = ""
@@ -285,7 +336,7 @@ def voice_loop(brain, stt, tts, listener) -> None:
             events.add("jarvis", f"{reply} {question}".strip(), "voice")
             if not streamed:
                 tray.set_state("speaking")
-                tts.speak(f"{reply} {question}".strip())
+                tts.speak(f"{getattr(reply, 'spoken', reply)} {question}".strip())  # на панели больше, чем вслух
             elif question:
                 tts.speak(question)
             listener.flush()
@@ -331,6 +382,13 @@ def _until_ready(what: str, create, tray, pause: float = 30):
             time.sleep(pause)
 
 
+def _early(what: str, create, tray):
+    """Загружать в фоне, пока поднимается остальное. Вернуть функцию, которая дождётся готового."""
+    box = queue.SimpleQueue()
+    threading.Thread(target=lambda: box.put(_until_ready(what, create, tray)), name="early", daemon=True).start()
+    return box.get
+
+
 PID_FILE = config.BASE_DIR / "jarvis.pid"
 
 
@@ -355,6 +413,10 @@ def main() -> None:
     mic.restore(speech_settings().get("mic_off"))
     tray.start()
     tray.set_state("thinking")
+    from listener import Listener
+
+    whisper = _early("Распознавание речи", SpeechToText, tray)
+    ears = _early("Слово «Джарвис»", Listener, tray)
     brain = Brain()
     tts = TextToSpeech(background=True)
     tools.NOTIFY_VOICE = tts.speak
@@ -368,13 +430,11 @@ def main() -> None:
 
     threading.Thread(target=_start_integrations, args=(brain, tts), name="integrations", daemon=True).start()
 
-    stt = _until_ready("Распознавание речи", SpeechToText, tray)
+    stt = whisper()
     if api is not None:
         import io
         api.bot.transcribe = lambda data: stt.transcribe_file(io.BytesIO(data))
-    from listener import Listener
-
-    listener = _until_ready("Слово «Джарвис»", Listener, tray)
+    listener = ears()
     listener.on_wake = lambda: _show_listening(stt, listener, tray)
     mic.attach(listener)
     mic.on_change = tray.refresh
@@ -386,13 +446,16 @@ def main() -> None:
     # это эхо из колонок, а не хозяин.
     listener.on_barge = tts.stop_for_barge
     listener.on_barge_resume = tts.resume
+    listener.on_stop = lambda: _stop_everything(brain, tts)
     listener.barge_allowed = lambda: not has_wake_word(tts.current_text)
     if config.BARGE_IN:
         listener.start_barge_watch()
     tray.attach_orb(listener, tts)
+    island.start(tts)
     if api is not None:
         api.listener = listener
     offline.warmup()
+    hotkeys.start(lambda held, released: dictation.hold(held, released, listener, stt, tts), lambda phrase: _hotkey(brain, tts, phrase))
 
     while True:
         try:

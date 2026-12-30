@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import tempfile
 
+import config
+
 
 def _protect(data, decrypt):
     class Blob(c.Structure):
@@ -59,7 +61,7 @@ def vault(action, record=None, name="telegram"):
     if sys.platform == "darwin":
         data = _keychain(action, data, name)
         return json.loads(data) if data else None
-    path = Path(os.environ["LOCALAPPDATA"]) / "Jarvis Core" / f"{name}.dpapi"
+    path = Path(os.environ["LOCALAPPDATA"]) / getattr(config, "VAULT_FOLDER", "Jarvis Core") / f"{name}.dpapi"
     if action == "clear":
         path.unlink(missing_ok=True)
     elif action == "load":

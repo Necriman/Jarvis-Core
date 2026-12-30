@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from difflib import SequenceMatcher
 from urllib.parse import urlencode
+from xml.etree import ElementTree as ET
 
 import common
 import config
@@ -29,7 +30,7 @@ _lock = threading.RLock()
 
 
 def settings() -> dict:
-    return {"online": True, "city": None, **common.load_json(SETTINGS, {})}
+    return {"online": True, "city": getattr(config, "HOME_CITY", None), **common.load_json(SETTINGS, {})}
 
 
 def save(**changes) -> None:
@@ -52,6 +53,25 @@ def number(value: float, places: int = 2) -> str:
     rounded = round(value, places)
     whole = f"{rounded:,.{places}f}".rstrip("0").rstrip(".") if places else f"{rounded:,.0f}"
     return whole.replace(",", "\u00a0" if abs(rounded) >= 10000 else "").replace(".", ",")
+
+
+_BIG = {"тысяч": 1000, "тыс": 1000, "миллион": 10 ** 6, "млн": 10 ** 6, "лям": 10 ** 6, "миллиард": 10 ** 9, "млрд": 10 ** 9}
+
+
+def large(text: str) -> str:
+    """«полтора миллиона», «12 500», «50 тысяч», «12 тысяч 500» → одно число цифрами."""
+    text = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}\b)", "", text.lower())
+    text = re.sub(r"\bполтор[аы]\b", "1.5", text)
+    unit = r"(тысяч\w*|тыс|миллион\w*|млн|лям\w*|миллиард\w*|млрд)\b\.?"
+
+    def whole(m):
+        size = next(n for stem, n in _BIG.items() if m[2].startswith(stem))
+        return f"{float((m[1] or '1').replace(',', '.')) * size:.0f}"
+
+    text = re.sub(rf"(\d+(?:[.,]\d+)?) {unit}", whole, re.sub(rf"(\d)(?={unit})", r"\1 ", text))
+    text = when.digits(text)
+    text = re.sub(rf"(?:(\d+) )?\b{unit}", whole, text)
+    return re.sub(r"\b(\d+000) (\d{1,3})\b", lambda m: str(int(m[1]) + int(m[2])), text)
 
 
 # ---------- счёт ----------
@@ -217,7 +237,7 @@ def find_city(said: str, exact: bool = False) -> dict | None:
         return _cities[said]
 
     def search(name):
-        found = _get("https://geocoding-api.open-meteo.com/v1/search", "Погода", f"Город: {name}", name=name, count=10, language="ru").get("results") or []
+        found = _get("https://geocoding-api.open-meteo.com/v1/search", "Погода", f"город {name}", name=name, count=10, language="ru").get("results") or []
         return [c for c in found if str(c.get("name", "")).lower().replace("ё", "е") == name or re.fullmatch(r"[a-z' -]+", name)]
 
     same = search(said) if exact else []
@@ -268,7 +288,7 @@ def weather(text: str, now: datetime) -> str | None:
     city = city or settings()["city"]
     if not city:
         return "В каком вы городе?"
-    got = _get("https://api.open-meteo.com/v1/forecast", "Погода", f"Погода: {city['name']}", latitude=city["lat"], longitude=city["lon"],
+    got = _get("https://api.open-meteo.com/v1/forecast", "Погода", city["name"], latitude=city["lat"], longitude=city["lon"],
                current="temperature_2m,apparent_temperature,weather_code,wind_speed_10m", timezone="auto", forecast_days=8, wind_speed_unit="ms",
                daily="temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max,sunrise,sunset")
     try:
@@ -300,6 +320,7 @@ _MONEY = (("доллар", "USD", ("доллар", "доллара", "долла
 _HOME_MONEY = {"UZ": "UZS", "RU": "RUB", "KZ": "KZT", "KG": "KGS", "TJ": "TJS", "UA": "UAH", "TR": "TRY", "AZ": "AZN", "GE": "GEL", "AE": "AED", "CN": "CNY", "GB": "GBP"}
 _FORMS = {code: forms for _, code, forms in reversed(_MONEY) if code}
 _rates = (0.0, {})
+_banks = {}  # страна -> (когда спросили, курсы)
 _pages = {}
 _wiki_rest = 0.0  # Википедия попросила не спрашивать до этого времени
 
@@ -319,14 +340,96 @@ def _rate(code: str) -> float:
     """Сколько таких денег дают за доллар."""
     global _rates
     if code in ("BTC", "ETH"):
-        return 1 / float(_get(f"https://api.coinbase.com/v2/prices/{code}-USD/spot", "Курс", f"Курс {code}")["data"]["amount"])
+        return 1 / float(_get(f"https://api.coinbase.com/v2/prices/{code}-USD/spot", "Курс", code)["data"]["amount"])
     if time.monotonic() - _rates[0] > 1800 or not _rates[1]:
-        _rates = time.monotonic(), _get("https://open.er-api.com/v6/latest/USD", "Курс", "Курсы валют")["rates"]
+        _rates = time.monotonic(), _get("https://open.er-api.com/v6/latest/USD", "Курс", "Все валюты")["rates"]
     return _rates[1][code]
 
 
+def _bank_table(country: str) -> tuple[str, date, dict]:
+    """Официальные курсы: (чей, на какой день, {валюта: (сколько местных денег за одну, изменение за день или None)})."""
+    if country == "UZ":
+        rows = _get("https://cbu.uz/ru/arkhiv-kursov-valyut/json/", "Курс", "Курсы Центробанка")
+        return "Центробанка", _date(rows[0]["Date"]), {r["Ccy"]: (float(r["Rate"]) / float(r["Nominal"]), float(r["Diff"]) / float(r["Nominal"])) for r in rows}
+    url = "https://www.cbr.ru/scripts/XML_daily.asp" if country == "RU" else "https://nationalbank.kz/rss/rates_all.xml"
+    status, _, raw = outside.request(url, kind="Курс", text="Курсы Центробанка" if country == "RU" else "Курсы Нацбанка", timeout=7, headers={"Accept": "*/*"})
+    if status != 200 or b"<!ENTITY" in raw:
+        raise Failed("Банк не ответил.")
+    root = ET.fromstring(raw)
+
+    def field(node, name):
+        return float((node.findtext(name) or "").replace(",", ".").replace("+", ""))
+
+    if country == "RU":
+        return "Центробанка", _date(root.get("Date")), {v.findtext("CharCode"): (field(v, "Value") / field(v, "Nominal"), None) for v in root.iter("Valute")}
+    rows = list(root.iter("item"))
+    return "Нацбанка", _date(rows[0].findtext("pubDate")), {r.findtext("title"): (field(r, "description") / field(r, "quant"), field(r, "change") / field(r, "quant")) for r in rows}
+
+
+def _date(said: str) -> date:
+    return datetime.strptime(said, "%d.%m.%Y").date()
+
+
+def bank(country: str = "") -> tuple | None:
+    """Курсы своего центрального банка. None — у страны его здесь нет или он не ответил."""
+    country = country or (settings()["city"] or {}).get("country", "") or "RU"
+    if country not in ("UZ", "RU", "KZ"):
+        return None
+    at, table = _banks.get(country, (-1e9, None))
+    if time.monotonic() - at > (1800 if table else 120):
+        try:
+            table = _bank_table(country)
+        except (Failed, ET.ParseError, KeyError, IndexError, ValueError, TypeError, ZeroDivisionError) as exc:
+            log.warning("Курс банка: %s", type(exc).__name__)
+        _banks[country] = time.monotonic(), table
+    return table
+
+
+def home_money() -> str:
+    return _HOME_MONEY.get((settings()["city"] or {}).get("country", ""), "RUB")
+
+
+def rate(code: str, to: str) -> float:
+    """Сколько денег to дают за одну code: официальный курс, а если его нет — рыночный."""
+    table = bank() if to == home_money() else None
+    if table and code in table[2]:
+        return table[2][code][0]
+    try:
+        return _rate(to) / _rate(code)
+    except (KeyError, ValueError, TypeError, ZeroDivisionError):
+        raise Failed("Служба курсов ответила непонятно.") from None
+
+
+def rates(codes=()) -> str:
+    """«Курс Центробанка на 30 декабря: доллар 12 254 сума, за день плюс 67; …»."""
+    home = home_money()
+    codes = [c for c in (codes or ("USD", "EUR", "RUB", "CNY")) if c != home]
+    table, parts = bank(), []
+    for code in codes:
+        crypto = code in ("BTC", "ETH")
+        name = _FORMS[code][0]
+        parts.append(f"{name} {_money(rate(code, 'USD' if crypto else home), 'USD' if crypto else home)}" + ("" if crypto else _change(table, code)))
+    official = table and any(c in table[2] for c in codes)
+    return (f"Курс {table[0]} на {table[1].day} {common.MONTHS[table[1].month - 1]}: " if official else "Примерный курс: ") + "; ".join(parts) + "."
+
+
+def _change(table, code: str) -> str:
+    moved = table[2][code][1] if table and code in table[2] else None
+    if moved is None:
+        return ""
+    return f", за день {'плюс' if moved > 0 else 'минус'} {number(abs(moved), 0 if abs(moved) >= 10 else 2)}" if abs(moved) >= .005 else ", без изменений"
+
+
+_ALL_RATES = re.compile(r"(?:(?:какой|какие|покажи|скажи|узнай|назови|сегодня|сейчас|что|с|официальный|там|по) )*(?:курс\w*|валют\w*)(?: (?:всех|валют\w*|центробанка|цб|сегодня|сейчас|на|по|и|денег))*")
+
+
 def money(text: str) -> str | None:
-    said = when.digits(quick.clean(re.sub(r"(?<=\d)[ \u00a0](?=\d{3}\b)", "", text)))
+    said = large(quick.clean(text))
+    if _ALL_RATES.fullmatch(said) and re.search("курс", said):
+        return rates()
+    if (m := re.fullmatch(r"(?:сколько|почем|какая)(?: сейчас| сегодня| нынче)?(?: стоит| цена| за)?(?: сейчас| сегодня)? (\w+)(?: сейчас| сегодня)?", said)) and (
+            code := _coin(m[1])) and code not in ("BTC", "ETH") and re.search(r"стоит|цена|почем", said):
+        return rates([code]) if code != home_money() else rates()
     if _NOT_WEATHER.search(said):
         return None
     words = said.split()
@@ -342,6 +445,15 @@ def money(text: str) -> str | None:
         coins.reverse()  # «сколько сумов в 100 долларах»
     source = coins[0][1]
     home = _HOME_MONEY.get((settings()["city"] or {}).get("country", ""))
+    codes = list(dict.fromkeys(c for _, c in coins))
+    if amount is None and not crypto and re.search(r"\bкурс", said) and not re.search(r"\b(?:к|в|за)\b", said) and (len(codes) > 1 or home):
+        return rates(codes) if [c for c in codes if c != home] else rates()
+    if home and not crypto and home in (codes[1:2] or [home]) + codes[:1] and (table := bank()):
+        worth = {**{c: r for c, (r, _) in table[2].items()}, home: 1.0}
+        other = codes[1] if len(codes) > 1 else home if source != home else "USD"
+        if source in worth and other in worth and source != other:
+            amount = amount or (1000 if source == "UZS" else 100 if source == "KZT" else 1)
+            return f"{_money(amount, source)} — {_money(amount * worth[source] / worth[other], other)} по курсу {table[0]}."
     targets = [coins[1][1]] if len(coins) > 1 else ["USD"] if crypto else [c for c in ([home] if home else ["RUB", "UZS"]) if c != source] or ["USD"]
     try:
         base = _rate(source)

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import common
 import config
+import halt
 import timers
 
 log = logging.getLogger("jarvis.tools")
@@ -246,7 +247,7 @@ def _word_new_document() -> str:
     before = {w["Handle"] for w in _find_windows("word")}
     subprocess.Popen([exe, "/w"])
     for _ in range(60):  # до 15 с: Word на холодную запускается долго
-        time.sleep(0.25)
+        halt.sleep(0.25)
         # окно-заставка «Открытие - Word» — ещё не документ, ждём настоящее окно
         new = [w for w in _find_windows("word") if w["Handle"] not in before
                and w["MainWindowTitle"].endswith(" - Word")
@@ -261,7 +262,7 @@ def _youtube_play(query: str) -> str:
     import yt_dlp
 
     with yt_dlp.YoutubeDL({"quiet": True, "extract_flat": True, "skip_download": True, "noplaylist": True}) as ydl:
-        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+        info = halt.wait(ydl.extract_info, f"ytsearch1:{query}", download=False)
     entries = info.get("entries") or []
     if not entries:
         return "На YouTube ничего не нашлось"
@@ -276,7 +277,7 @@ def youtube_newest(channel: str) -> str:
     import yt_dlp
 
     def first(url):
-        return next(iter(ydl.extract_info(url, download=False).get("entries") or []), None)
+        return next(iter(halt.wait(ydl.extract_info, url, download=False).get("entries") or []), None)
 
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True,
                            "playlist_items": "1"}) as ydl:
@@ -302,7 +303,7 @@ def _yandex_music(query: str):
         hint = ("Открыт поиск Яндекс Музыки. Нажми через click круглую белую кнопку ▶ на обложке первого результата "
                 "(слева, на картинке исполнителя/трека). НЕ нажимай значок трейлера (кружок с волнами) — "
                 "он включает только отрывки.")
-    time.sleep(6)  # страница грузится несколько секунд
+    halt.sleep(6)  # страница грузится несколько секунд
     return [{"type": "text", "text": hint + " Если страница ещё грузится — вызови wait(3) и screenshot. "
                                            "После клика сделай screenshot и проверь плеер ВНИЗУ страницы: "
                                            "там должен быть нужный трек и жёлтая кнопка паузы ⏸ (если там ▶ — "
@@ -310,7 +311,7 @@ def _yandex_music(query: str):
 
 
 def _wait(seconds: float) -> str:
-    time.sleep(max(0.5, min(float(seconds), 15)))
+    halt.sleep(max(0.5, min(float(seconds), 15)))
     return "Подождал"
 
 
@@ -416,7 +417,7 @@ def _click(x: int, y: int, button: str, double: bool) -> str:
     rx = int(_screen["left"] + x * _screen["scale"])
     ry = int(_screen["top"] + y * _screen["scale"])
     pyautogui.click(rx, ry, clicks=2 if double else 1, button=button)
-    time.sleep(0.5)
+    halt.sleep(0.5)
     return f"Кликнул ({x}, {y})"
 
 
@@ -429,7 +430,7 @@ def _type_text(text: str, press_enter: bool) -> str:
     pyperclip.copy(text)
     pyautogui.hotkey("ctrl", "v")
     if press_enter:
-        time.sleep(0.2)
+        halt.sleep(0.2)
         pyautogui.press("enter")
     return "Напечатал"
 
@@ -441,7 +442,7 @@ def _press_keys(combos: list[str]) -> str:
         keys = [k.strip().lower() for k in combo.split("+") if k.strip()]
         keys = ["win" if k in ("windows", "win") else k for k in keys]
         pyautogui.hotkey(*keys)
-        time.sleep(0.15)
+        halt.sleep(0.15)
     return "Нажал"
 
 
@@ -668,7 +669,7 @@ def _to_front(hwnd) -> bool:
     for _ in range(10):
         if _user32.GetForegroundWindow() == hwnd:
             return True
-        time.sleep(0.05)
+        halt.sleep(0.05)
     return False
 
 
@@ -763,7 +764,7 @@ def _new_note(title: str = "") -> str:
     path = folder / f"{safe or 'Заметка'} {time.strftime('%d.%m.%Y %H-%M-%S')}.txt"
     path.write_text("", encoding="utf-8")
     subprocess.Popen(["notepad.exe", str(path)])
-    time.sleep(1.5)  # ждём, пока Блокнот откроет файл и встанет на передний план
+    halt.sleep(1.5)  # ждём, пока Блокнот откроет файл и встанет на передний план
     return f"Создал и открыл {path.name} (папка {folder})"
 
 

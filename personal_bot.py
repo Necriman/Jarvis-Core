@@ -9,6 +9,7 @@ import time
 import bot_vault
 import common
 import desktop_link
+import halt
 import languages
 import own_ai
 
@@ -19,19 +20,32 @@ BUSY_WAIT = 15  # сколько ждать, пока закончится др�
 BLOCKED = re.compile(r"\b(?:(?:выключ|перезагруз|усып)\w* (?:компьютер|комп|ноутбук|ноут|пк|мак|систему)|спящ\w+|пилот\w*|"
                      r"power ?shell|пауэ?р ?шелл?|терминал\w*|cmd|командн\w+ строк\w+|консол\w*|микрофон\w*|диктовк\w*|"
                      r"пиши|печатай)\b", re.I)
-TOKEN = re.compile(r"[1-9][0-9]{4,15}:[\w-]{30,120}", re.ASCII)
+TOKEN = re.compile(r"(?<![\w-])[1-9][0-9]{4,15}:[\w-]{30,120}(?![\w-])", re.ASCII)
+WELCOME = ("Готово, это ваш Jarvis. Пишите обычными словами или присылайте голосовые.\n\n"
+           "Например: «какие новости», «курс доллара», «открой Chrome», «напомни через час позвонить маме».\n\n"
+           "Что присылать каждый день? Нажмите нужные кнопки внизу, потом «Готово».")
+SETUP = {"keyboard": [["Присылай сводку каждый день в 8"], ["Присылай новости каждый день в 9"], ["Присылай курс валют каждый день в 10"],
+                      ["Предупреждай о дожде"], ["Мои подписки", "Готово"]], "resize_keyboard": True}
+MENU = [{"command": c, "description": d} for c, d in (
+    ("news", "Новости"), ("rates", "Курс валют"), ("today", "Планы на сегодня"), ("subs", "Мои подписки"), ("setup", "Что присылать каждый день"),
+    ("status", "Состояние компьютера"), ("panel", "Кнопки управления"), ("help", "Что умеет Jarvis"))]
 HELP = ("Jarvis подключён. Напишите команду или пришлите голосовое до минуты.\n"
         "«Открой Chrome», «Сверни все окна», «Включи видео про горы», «Найди погоду».\n"
         "«Напиши в Клауде: составь план встречи» — черновик, затем ответьте «отправь».\n"
         "«Добавь задачу купить кофе», «Напомни через 10 минут проверить отчёт».\n"
         "/brief текст — итоги встречи в Qwen\n"
         "/today — планы на день · /tasks — задачи\n/status — состояние ПК · /desktop — удалённый экран\n"
+        "/news — новости · /rates — курсы · /subs — подписки\n"
+        "«Присылай новости спорта каждый день в 9», «Сообщи, когда доллар станет ниже 12000», «Следи за сайтом …»\n"
+        "«Потратил 50 тысяч на такси», «Сколько я потратил за месяц»\n"
         "«Мои сценарии», «создай сценарий» — свои команды из нескольких действий\n"
-        "/reset — сбросить диалог · /panel — пульт")
+        "/setup — что присылать каждый день · /reset — сбросить диалог · /panel — пульт")
 PANEL = {"keyboard": [["Тише", "Пауза", "Громче"], ["Предыдущий трек", "Следующий трек"],
                       ["Открытые окна", "Прочитай экран"], ["Планы на сегодня", "Мои задачи", "Таймеры"],
-                      ["Статус ПК", "Удалённый экран"]], "resize_keyboard": True}
+                      ["Новости", "Курс валют", "Подписки"],
+                      ["Статус ПК", "Удалённый экран", "Настроить"]], "resize_keyboard": True}
 SHORTCUTS = {"/status": "Статус ПК", "/today": "Планы на сегодня", "/tasks": "Мои задачи",
+             "/news": "Новости", "/rates": "Курс валют", "/subs": "Подписки",
              "/desktop": "Удалённый экран", "/screen": "Прочитай экран"}
 
 
@@ -68,6 +82,14 @@ def request(token, method, **fields):
 
 
 def command(brain, channel, text, stop, whole=True):
+    with halt.command():
+        try:
+            return _command(brain, channel, text, stop, whole)
+        except halt.Stopped:
+            return halt.DONE
+
+
+def _command(brain, channel, text, stop, whole=True):
     """Никаких строк из Telegram в системную оболочку. Модель отвечает текстом или выбирает действие из списка."""
     import local_actions
     import offline
@@ -96,7 +118,7 @@ def command(brain, channel, text, stop, whole=True):
     if whole and not BLOCKED.search(text) and (reply := brain.hub.handle(
             channel, text, lambda step: command(brain, channel, step, stop, whole=False))) is not None:
         return reply
-    if not whole and (reply := brain.hub.connectors.handle(channel, text)) is not None:
+    if not whole and not BLOCKED.search(text) and (reply := brain.hub.connectors.handle(channel, text) or brain.hub.own(channel, text)):
         return reply
     if not brain._lock.acquire(timeout=.25):
         if quick.clean(text) in {"который час", "сколько времени", "пауза", "тише", "громче"}:
@@ -145,11 +167,14 @@ class Session:
         self.offset = last[-1]["update_id"] + 1 if last else 0
 
     def reply(self, text, panel=False):
+        if html := getattr(text, "html", ""):  # новости: заголовки ссылками, без огромных адресов
+            return self.stop.is_set() or request(self.token, "sendMessage", chat_id=self.owner, text=html, parse_mode="HTML",
+                                                 link_preview_options={"is_disabled": True})
         for start in range(0, len(text), 4000):
             if self.stop.is_set():
                 break
             request(self.token, "sendMessage", chat_id=self.owner, text=text[start:start+4000],
-                    **({"reply_markup": PANEL} if panel and not start else {}))
+                    **({"reply_markup": SETUP if panel == "setup" else PANEL} if panel and not start else {}))
 
 
 class Bot:
@@ -159,6 +184,16 @@ class Bot:
         self.lock = threading.Lock()
         self.session = None
         self.problem = ""
+
+    def push(self, message):
+        """Написать хозяину без вопроса с его стороны. False — бот не подключён, ошибка связи — исключение."""
+        with self.lock:
+            s = self.session
+        if not s or not s.owner or s.stop.is_set():
+            return False
+        if message is not None:
+            s.reply(message)
+        return True
 
     def _launch(self, session):
         self.session = session
@@ -181,9 +216,10 @@ class Bot:
     def manage(self, action, token=""):
         try:
             if action == "connect":
-                token = token.strip()
-                if not TOKEN.fullmatch(token):
-                    return {"text": "Вставьте токен из @BotFather."}
+                found = TOKEN.search(token)  # можно вставить ответ @BotFather целиком
+                if not found:
+                    return {"text": "Вставьте токен из @BotFather. Это строка вида 123456789:AAH…, можно вместе со всем сообщением."}
+                token = found[0]
                 with self.lock:
                     if self.session:
                         return {"text": "Сначала отключите текущего бота."}
@@ -218,7 +254,7 @@ class Bot:
             if s.owner:
                 return {"text": f"@{s.name} · принимает команды только от привязанного аккаунта."}
             remaining = max(0, int(s.expires - time.monotonic()))
-            return {"text": f"Отправьте @{s.name} в личном чате за {remaining} с\n/start {s.code}"}
+            return {"text": f"Отправьте @{s.name} в личном чате за {remaining} с\n/start {s.code}", "link": f"https://t.me/{s.name}?start={s.code}"}
 
     def _poll(self, s):
         while not s.stop.is_set():
@@ -275,9 +311,19 @@ class Bot:
                 except Exception:
                     raise Failed("Хранилище ключей недоступно. Привязка отменена.") from None
                 s.owner, s.code = uid, ""
-            s.reply(HELP, True)
+            s.reply(WELCOME, "setup")
+            try:
+                request(s.token, "setMyCommands", commands=MENU)  # кнопка «Меню» рядом с полем ввода
+            except Exception:  # noqa: BLE001
+                pass
             return
         if uid != s.owner:
+            return
+        if text in ("/setup", "Настроить"):
+            s.reply("Что присылать каждый день? Нажмите нужное, потом «Готово». Другое время или тему просто напишите: «присылай новости спорта каждый день в 19».", "setup")
+            return
+        if text == "Готово":
+            s.reply("Отлично. Кнопки для компьютера внизу, все возможности — /help.", True)
             return
         if text in ("/panel", "/start", "/help"):
             s.reply(HELP, True)
@@ -323,7 +369,11 @@ class Bot:
                     text = late
             answer = self.execute(f"telegram:{uid}", text, s.stop)
             if voice:
-                answer = "Расслышал «" + text + "»\n" + answer
+                heard = "Расслышал «" + text + "»"
+                if getattr(answer, "html", ""):
+                    s.reply(heard)
+                else:
+                    answer = heard + "\n" + answer
         except Exception:
             answer = "Не удалось обработать команду. Проверьте результат на компьютере."
         finally:

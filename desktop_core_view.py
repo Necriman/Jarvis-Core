@@ -3,8 +3,10 @@
 import ctypes
 import math
 import sys
+import threading
 import time
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import numpy as np
@@ -72,40 +74,84 @@ def _turn(yaw, pitch):
     return np.array(((a, 0, b), (-b*d, c, a*d), (-b*c, -d, a*c)))
 
 
-def _render(width, height, diameter, phase, level, rotation, pan, *, stride=1):
+@lru_cache(maxsize=1)
+def _sparse_surface(stride):
     axes, grain = _surface()
-    if stride > 1:
-        axes = tuple(tuple(axis[::stride] for axis in channel) for channel in axes)
-        grain = grain[::stride]
+    return (tuple(tuple(np.ascontiguousarray(axis[::stride]) for axis in channel) for channel in axes),
+            np.ascontiguousarray(grain[::stride]))
+
+
+# The tray and the main window can render simultaneously. Each keeps only its latest work buffers.
+_work = threading.local()
+
+
+def _render(width, height, diameter, phase, level, rotation, pan, *, stride=1):
+    axes, grain = _surface() if stride <= 1 else _sparse_surface(stride)
+    if getattr(_work, "count", None) != grain.size:
+        _work.vertices = np.empty((3, grain.size), dtype="f")
+        _work.temp = np.empty(grain.size, dtype="f")
+        _work.rotated = None
+        _work.count = grain.size
+    vertices, temp = _work.vertices, _work.temp
     s, c = math.sin(phase) * (1 + .38*level), math.cos(phase) * (1 + .38*level)
-    vertices = [base + sine*s + cosine*c for base, sine, cosine in axes]
+    for dest, (base, sine, cosine) in zip(vertices, axes):
+        np.multiply(sine, s, out=dest)
+        dest += base
+        np.multiply(cosine, c, out=temp)
+        dest += temp
     # Retain depth until the last step. Lighting follows the camera, not the model.
-    px, py, pz = vertices
     if rotation is None:
         x, y, z = vertices
         shift = .035
     else:
-        x, y, z = (a*px + b*py + c*pz for a, b, c in rotation.astype("f"))
+        if _work.rotated is None:
+            _work.rotated = np.empty_like(vertices)
+        for dest, (a, b, c) in zip(_work.rotated, rotation.astype("f")):
+            np.multiply(vertices[0], a, out=dest)
+            np.multiply(vertices[1], b, out=temp)
+            dest += temp
+            np.multiply(vertices[2], c, out=temp)
+            dest += temp
+        x, y, z = _work.rotated
         shift = .035*max(0., rotation[2, 2])
     scale = diameter * (.418 + .012*level)
-    x = (x*scale + float(width/2 + diameter*(pan[0]+shift))).astype("i")
-    y = (y*scale + float(height/2 + diameter*(pan[1]-shift))).astype("i")
-    power = grain * np.maximum(.17, .96+z)**1.8
+    x *= scale
+    x += float(width/2 + diameter*(pan[0]+shift))
+    y *= scale
+    y += float(height/2 + diameter*(pan[1]-shift))
+    x, y = x.astype("i"), y.astype("i")
+    z += .96
+    np.maximum(.17, z, out=z)
+    np.power(z, 1.8, out=z)
+    power = np.multiply(grain, z, out=z)
 
     # Crop before accumulating light. At high zoom allocate only the visible viewport.
     index = y*width+x
     index[(x < 0) | (x >= width) | (y < 0) | (y >= height)] = width*height
     light = np.bincount(index, weights=power, minlength=width*height+1)[:-1]
     light *= min(7., (diameter/480)**1.7) * (12 + level*5) * stride
-    pixels = Image.fromarray(np.minimum(light, 255).astype("uint8").reshape(height, width))
+    np.minimum(light, 255, out=light)
+    pixels = Image.fromarray(light.astype("uint8").reshape(height, width))
     haze = pixels.reduce(4).filter(ImageFilter.GaussianBlur(min(3.5, diameter*.0035)))
     pixels = ImageChops.add(pixels, haze.point(HAZE).resize(pixels.size, Image.Resampling.BILINEAR))
     pixels.putpalette(PALETTE)
     return pixels.convert("RGB")
 
 
+def _render_frame(width, height, diameter, phase, level, rotation, pan, limit, dim):
+    """CPU work only. The worker never receives a widget or calls Tk."""
+    factor = min(1., limit / max(width, height))
+    frame = _render(max(1, round(width*factor)), max(1, round(height*factor)),
+                    diameter*factor, phase, level, rotation, pan)
+    if dim:
+        frame = Image.blend(Image.new("RGB", frame.size, SURFACE), frame, .44)
+    if frame.size != (width, height):
+        frame = frame.resize((width, height), Image.Resampling.BILINEAR)
+    return frame
+
+
 class CoreView(tk.Canvas):
-    """A rotatable point cloud. A single timer handles speech, dragging and inertia."""
+    """A rotatable point cloud with at most one frame waiting to be displayed."""
 
     def __init__(self, parent, inspect, camera_changed):
         super().__init__(parent, width=1, height=1, background=SURFACE,
@@ -122,6 +168,10 @@ class CoreView(tk.Canvas):
         self._mode = "idle"
         self._reduced_motion = not _motion_enabled()
         self._frame = self._resize_job = None
+        self._renderer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-core")
+        self._pending = self._photo = self._layout_key = None
+        self._shown_key = self._pending_key = None
+        self._dirty = False
         self._phase = 2.4
         self._size = 0
         self._level_target = self._level = 0.0
@@ -130,7 +180,7 @@ class CoreView(tk.Canvas):
         self.bind("<Configure>", self._schedule_resize)
         self.bind("<Map>", self._paint_state)
         self.bind("<Unmap>", self._stop)
-        self.bind("<Destroy>", self._stop)
+        self.bind("<Destroy>", self._dispose)
         self.bind("<ButtonPress-1>", self._begin_drag)
         self.bind("<B1-Motion>", self._move)
         self.bind("<ButtonRelease-1>", self._end_drag)
@@ -253,7 +303,10 @@ class CoreView(tk.Canvas):
         self._schedule_resize()
 
     def _queue_draw(self):
-        if self._frame is None and self.winfo_ismapped() and self._size:
+        if self._pending is not None:
+            # The camera already holds the latest position. Never queue mouse moves as frames.
+            self._dirty = True
+        elif self._frame is None and self.winfo_ismapped() and self._size:
             self._frame = self.after(1, self._draw)
 
     def set_mode(self, mode):
@@ -281,8 +334,11 @@ class CoreView(tk.Canvas):
         scale = self.master._get_widget_scaling()
         size = min(width, height)
         self._size = size if self.inspecting else min(size, round(408*scale))
-        self.coords(self._image, width//2, height//2)
-        self._layout_meter(width, height, scale)
+        key = (width, height, scale, self.inspecting)
+        if key != self._layout_key:
+            self._layout_key = key
+            self.coords(self._image, width//2, height//2)
+            self._layout_meter(width, height, scale)
         if self._mode not in SPEED or self._reduced_motion:
             self._phase = 2.4
         self._previous = time.perf_counter()
@@ -291,6 +347,8 @@ class CoreView(tk.Canvas):
     def _layout_meter(self, width, height, scale):
         self.delete("meter")
         self._bars.clear()
+        self._meter_visible = True
+        self._meter_quiet = False
         if self.inspecting:
             return
         span = min(width*.42, 390*scale) - self._size*.54
@@ -331,25 +389,55 @@ class CoreView(tk.Canvas):
         diameter = self._size*self.zoom
         width = min(self.winfo_width(), round(diameter*(1+2*abs(self._pan[0]))))
         height = min(self.winfo_height(), round(diameter*(1+2*abs(self._pan[1]))))
-        # Reproject rather than magnify a bitmap. Bound work on large monitors.
-        factor = min(1., (1280 if self.inspecting or self.adjusted else 512)/max(width, height))
-        frame = _render(max(1, round(width*factor)), max(1, round(height*factor)),
-                        diameter*factor, self._phase, level, self._rotation, self._pan)
-        if self._mode in ("offline", "off", "error") and not self.inspecting:
-            frame = Image.blend(Image.new("RGB", frame.size, SURFACE), frame, .44)
-        if frame.size != (width, height):
-            frame = frame.resize((width, height), Image.Resampling.BILINEAR)
-        self._photo = ImageTk.PhotoImage(frame, master=self)
-        self.itemconfigure(self._image, image=self._photo)
-        self.itemconfigure("meter", state="hidden" if self.zoom > 1 else "normal")
-        cy = self.winfo_height()//2
-        for bar, x, i, sign, fade in self._bars:
-            wave = math.sin(1.71*i + sign*self._phase*6)**2
-            amp = self._size*.14*level*wave*fade
-            self.coords(bar, x, cy-round(amp), x, cy+1+round(amp))
-        if moving or spinning:
-            elapsed = int((time.perf_counter()-now)*1000)
-            self._frame = self.after(max(6, (26 if spinning else 42)-elapsed), self._draw)
+        limit = 1280 if self.inspecting or self.adjusted else 512
+        dim = self._mode in ("offline", "off", "error") and not self.inspecting
+        # Rotation is replaced, pan is mutated by dragging. Snapshot both for the worker.
+        rotation = None if self._rotation is None else self._rotation.copy()
+        pan = tuple(self._pan)
+        interval = 26 if spinning else 42 if moving else 0
+        self._dirty = False
+        self._pending_key = None
+        if not interval:
+            # Showing a hint or reopening the tab can move the canvas without changing the image.
+            angles = None if rotation is None else rotation.tobytes()
+            self._pending_key = (width, height, diameter, self._phase, angles, pan, limit, dim)
+            if self._pending_key == self._shown_key:
+                self._draw_meter(level)
+                return
+        self._pending = self._renderer.submit(
+            _render_frame, width, height, diameter, self._phase, level, rotation, pan, limit, dim)
+        self._frame = self.after(6, self._present, now, interval, level)
+
+    def _present(self, started, interval, level):
+        if not self._pending.done():
+            self._frame = self.after(5, self._present, started, interval, level)
+            return
+        pending, self._pending = self._pending, None
+        self._frame = None
+        frame = pending.result()
+        if self._photo is None or frame.size != (self._photo.width(), self._photo.height()):
+            self._photo = ImageTk.PhotoImage(frame, master=self)
+            self.itemconfigure(self._image, image=self._photo)
+        else:
+            self._photo.paste(frame)
+        self._shown_key = self._pending_key
+        self._draw_meter(level)
+        if self._dirty or interval:
+            elapsed = int((time.perf_counter()-started)*1000)
+            self._frame = self.after(1 if self._dirty else max(1, interval-elapsed), self._draw)
+
+    def _draw_meter(self, level):
+        visible = self.zoom <= 1
+        if visible != self._meter_visible:
+            self.itemconfigure("meter", state="normal" if visible else "hidden")
+            self._meter_visible = visible
+        if visible and (level or not self._meter_quiet):
+            cy = self.winfo_height()//2
+            for bar, x, i, sign, fade in self._bars:
+                wave = math.sin(1.71*i + sign*self._phase*6)**2
+                amp = round(self._size*.14*level*wave*fade)
+                self.coords(bar, x, cy-amp, x, cy+1+amp)
+            self._meter_quiet = not level
 
     def _stop(self, event=None):
         if event is not None:
@@ -359,3 +447,11 @@ class CoreView(tk.Canvas):
             if job is not None:
                 self.after_cancel(job)
         self._frame = self._resize_job = None
+        if self._pending is not None:
+            self._pending.cancel()
+            self._pending = None
+        self._dirty = False
+
+    def _dispose(self, event):
+        self._stop(event)
+        self._renderer.shutdown(wait=False, cancel_futures=True)

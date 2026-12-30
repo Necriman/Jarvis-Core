@@ -5,6 +5,8 @@ import sys
 import threading
 import time
 
+import halt
+
 log = logging.getLogger("jarvis.claude")
 
 DESKTOP = "https://remotedesktop.google.com/access"
@@ -88,7 +90,7 @@ def _windows(text, send=False, written=False):
             return NO_APP
         tools._open_app("Claude")
         for _ in range(100):  # приложение открывается несколько секунд
-            time.sleep(.1)
+            halt.sleep(.1)
             if hwnd := target():
                 break
     if not hwnd or (tools._user32.GetForegroundWindow() != hwnd and not tools._to_front(hwnd)):
@@ -120,7 +122,7 @@ def _windows(text, send=False, written=False):
                 several = len(candidates) > 1
                 if len(candidates) == 1 and win.foreground() == hwnd and not win.interrupted():
                     candidates[0].SetFocus()
-            time.sleep(.1)
+            halt.sleep(.1)
         else:
             return MANY if several else NOT_READY
 
@@ -148,7 +150,7 @@ def _windows(text, send=False, written=False):
                 return NOT_READY
             value_pattern.SetValue(text)
             for _ in range(8):
-                time.sleep(.15)
+                halt.sleep(.15)
                 check()
                 if content() == text:
                     break
@@ -159,7 +161,7 @@ def _windows(text, send=False, written=False):
         check()
         _enter()
         for _ in range(20):
-            time.sleep(.1)
+            halt.sleep(.1)
             if win.foreground() != hwnd or content() != text:
                 return SENT.format(where=where)
     return "Текст в поле Claude, но он не отправился. Нажмите «Отправить» сами."

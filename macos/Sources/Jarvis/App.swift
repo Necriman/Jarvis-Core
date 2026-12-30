@@ -48,6 +48,7 @@ private struct TrayMenu: View {
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
         }
+        Button("Настроить") { session.bot("hub") }.disabled(session.botBusy || !session.ready)
         Text(session.title)
         Divider()
         Toggle("Микрофон", isOn: Binding(get: { session.micOn }, set: { session.setMic($0) }))

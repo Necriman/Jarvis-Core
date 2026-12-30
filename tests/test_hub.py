@@ -427,5 +427,45 @@ class PageTests(Base):
         self.assertIn(policy.split("'nonce-")[1].split("'")[0], page)
 
 
+def _answer(name, data):
+    try:
+        return hub_page.ACTIONS[name](data)
+    except outside.Failed as exc:
+        return {"error": str(exc)}
+
+
+class SetupTests(unittest.TestCase):
+    def test_page_state_has_every_section(self):
+        import hotkeys
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(hotkeys, "FILE", Path(folder) / "hotkeys.json"):
+            state = hub_page.ACTIONS["state"]({})
+            self.assertEqual(state["keys"]["dictation"]["label"], "Ctrl + Alt + D")
+            self.assertIn("error", _answer("key_add", {"keys": "ctrl+c", "do": "пауза"}))
+            self.assertIn("Готово", _answer("key_add", {"keys": "ctrl+alt+m", "do": "пауза"})["text"])
+        for part in ("ai", "connectors", "scenes", "subs", "journal", "bot"):
+            self.assertIn(part, state)
+
+    def test_opens_once_and_only_for_a_newcomer(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hub_page, "MARK", Path(folder) / "setup.json"), patch.object(hub_page, "show", return_value="Открыл") as show, \
+                patch.object(facts, "settings", return_value={"online": True, "city": None}):
+            hub_page.first_time()
+            hub_page.first_time()
+            show.assert_called_once()
+        ready = type("Bot", (), {"manage": lambda self, *a: {"text": "@my_bot · принимает"}})()
+        with tempfile.TemporaryDirectory() as folder, patch.object(hub_page, "MARK", Path(folder) / "setup.json"), patch.object(hub_page, "show") as show, \
+                patch.object(facts, "settings", return_value={"online": True, "city": {"name": "Ташкент"}}), patch.object(hub_page, "BOT", ready):
+            hub_page.first_time()
+            show.assert_not_called()
+
+    def test_phrases(self):
+        import hub
+
+        for text in ("настрой джарвиса", "Джарвис, как тебя настроить?", "помоги настроить", "начать настройку", "настроить", "как все настроить"):
+            self.assertTrue(hub.SETUP.fullmatch(quick.clean(text)), text)
+        for text in ("настрой яркость", "настрой громкость на 30", "как настроить роутер", "настройки", "открой настройки"):
+            self.assertFalse(hub.SETUP.fullmatch(quick.clean(text)), text)
+
+
 if __name__ == "__main__":
     unittest.main()

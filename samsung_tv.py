@@ -15,6 +15,7 @@ import urllib.request
 from contextlib import contextmanager
 
 import config
+import halt
 
 log = logging.getLogger("jarvis.tv")
 
@@ -118,7 +119,7 @@ def _send(payloads: list[dict], pause: float = 0.15) -> None:
     with _session(ip) as ws:
         for p in payloads:
             ws.send(json.dumps(p))
-            time.sleep(pause)
+            halt.sleep(pause)
 
 
 def _key(key: str) -> dict:
@@ -169,7 +170,7 @@ def power(on: bool) -> str:
         if config.SAMSUNG_TV_MAC and target:
             _wake_on_lan(config.SAMSUNG_TV_MAC)
             for i in range(20):
-                time.sleep(1)
+                halt.sleep(1)
                 if i % 5 == 4:
                     _wake_on_lan(config.SAMSUNG_TV_MAC)
                 info = _info(target, timeout=1)
@@ -218,7 +219,7 @@ def show_image(url: str, title: str = "Jarvis") -> str:
             f'<res protocolInfo="http-get:*:image/png:*">{escape(url)}</res></item></DIDL-Lite>')
     try:  # пока показывается прошлая картинка, новую телевизор не принимает (ошибка 500)
         _upnp("Stop", "", service="AVTransport")
-        time.sleep(1)
+        halt.sleep(1)
     except Exception:  # noqa: BLE001
         pass
     _upnp("SetAVTransportURI", f"<CurrentURI>{escape(url)}</CurrentURI><CurrentURIMetaData>{escape(didl)}"

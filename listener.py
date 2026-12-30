@@ -1,5 +1,7 @@
 """Микрофон: ждёт слово «Джарвис» (без интернета, через Vosk) и записывает команду."""
 import collections
+from functools import lru_cache
+import contextlib
 import json
 import logging
 import queue
@@ -11,6 +13,7 @@ import sounddevice as sd
 
 import common
 import config
+import halt
 import speaker
 
 log = logging.getLogger("jarvis.listener")
@@ -36,6 +39,21 @@ DISTRACTORS = [
 ]
 
 
+# Обычные команды рядом со «стоп»: без них «Джарвис, поставь музыку» слышится как «Джарвис, стоп».
+NOT_STOP = ["останови", "поставь", "стоит", "открой", "закрой", "включи", "выключи", "скажи", "напиши",
+            "найди", "запусти", "покажи", "расскажи", "громче", "тише", "пауза", "следующий", "сколько", "какая", "какой",
+            "установи", "сверни", "добавь", "напомни", "переведи", "отмени", "музыку", "погода"]
+
+
+@lru_cache(maxsize=4)
+def _speech_window(size):
+    """Частоты и окно зависят только от размера блока, звука здесь нет."""
+    window = np.hanning(size)
+    freqs = np.fft.rfftfreq(size, 1 / RATE)
+    band = slice(freqs.searchsorted(300), freqs.searchsorted(3400, side="right"))
+    return window, band, size * np.sum(window ** 2)
+
+
 class Listener:
     # Значения по умолчанию для перебивания (тесты создают объект без __init__)
     _barge_head = None
@@ -48,6 +66,11 @@ class Listener:
     followup_sure = False  # продолжение без имени сказал точно хозяин
     hearing = False  # имя услышано, фраза ещё записывается
     wake_head = b""  # звук, в котором послышалось имя
+    on_barge_resume = _stop_rec = on_stop = None  # «Джарвис, стоп», пока выполняется команда
+    _stop_fed = False
+    _stop_seen = 0  # сколько кусков подряд слышен «стоп»
+    _tap = None  # диктовка по удержанию клавиш: пока она идёт, сюда приходит копия звука
+    _recent = ()
 
     def __init__(self):
         from vosk import KaldiRecognizer, Model, SetLogLevel
@@ -79,6 +102,10 @@ class Listener:
         self.on_barge = None  # функция: остановить озвучку
         self.on_barge_resume = None  # функция: снова разрешить озвучку
         self.barge_allowed = None  # функция: False, если Джарвис сам сейчас произносит своё имя
+        # «Джарвис, стоп» ловим без Whisper: команда должна оборваться сразу, а не через секунду.
+        stops = [w for w in halt.WORDS if known(w)]
+        self._stop_rec = KaldiRecognizer(self._model, RATE, json.dumps(
+            self._wake_words + stops + [w for w in others + NOT_STOP if w not in stops and known(w)] + ["[unk]"], ensure_ascii=False))
         # Вторая попытка только на границе короткого высказывания, с более узким словарём.
         short = self._wake_words + ["сервис", "дарвин", "сейчас", "привет", "да", "нет", "[unk]"]
         self._short = KaldiRecognizer(self._model, RATE, json.dumps(short, ensure_ascii=False))
@@ -99,6 +126,7 @@ class Listener:
         self._gain = 1.0
         self._ambient = collections.deque(maxlen=40)
         self._stream = None
+        self._recent = collections.deque(maxlen=3)  # чтобы диктовка не потеряла первый слог
         self._last_input = self._last_wake = 0.
         self._input_rms = 0
         self._wake_count = self._restarts = 0
@@ -133,7 +161,39 @@ class Listener:
 
     def _callback(self, indata, frames, time_info, status):  # noqa: ARG002
         self._last_input = time.monotonic()
-        self._q.put(bytes(indata))
+        data = bytes(indata)
+        self._recent.append(data)
+        if (tap := self._tap) is not None:
+            tap.put(data)
+        self._q.put(data)
+
+    @contextlib.contextmanager
+    def tap(self):
+        """Звук для диктовки, пока держат клавиши. Основной цикл в это время микрофон не слушает: продиктованное
+        не должно стать командой. Если микрофон выключен, он открывается только на это время."""
+        chunks: "queue.Queue[bytes]" = queue.Queue()
+        own = None
+        if self._stream is None or self.off():
+            device = config.MIC_DEVICE or None
+            own = sd.RawInputStream(samplerate=RATE, blocksize=CHUNK, dtype="int16", channels=1, latency="low",
+                                    device=int(device) if device and device.isdigit() else device,
+                                    callback=lambda data, *_: chunks.put(bytes(data)))
+            own.start()
+        else:
+            for chunk in list(self._recent):
+                chunks.put(chunk)
+        self._tap = chunks if own is None else queue.Queue()
+        try:
+            yield chunks
+        finally:
+            self._tap = None
+            if own is not None:
+                own.close()
+
+    def loudness(self, chunk: bytes) -> tuple[float, bool]:
+        """Громкость куска 0..1 для анимации и слышна ли в нём речь."""
+        level = self._speech_level(chunk)
+        return max(0.0, min(1.0, (level - self.threshold * 0.5) / (self.threshold * 6))), level > self.threshold
 
     def health(self):
         now = time.monotonic()
@@ -212,11 +272,10 @@ class Listener:
         a = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
         if a.size < 64:
             return 0.0
-        window = np.hanning(a.size)
-        power = np.abs(np.fft.rfft((a - a.mean()) * window)) ** 2
-        freqs = np.fft.rfftfreq(a.size, 1 / RATE)
-        band = power[(freqs >= 300) & (freqs <= 3400)].sum()
-        return float(np.sqrt(2 * band / (a.size * np.sum(window ** 2))))
+        window, band, norm = _speech_window(a.size)
+        spectrum = np.fft.rfft((a - a.mean()) * window)
+        power = (np.abs(spectrum[band]) ** 2).sum()
+        return float(np.sqrt(2 * power / norm))
 
     def _calibrate(self) -> float:
         levels = [self._speech_level(self._q.get(timeout=3)) for _ in range(15)]
@@ -287,6 +346,71 @@ class Listener:
                     listener._readers -= 1
 
         return _Reading()
+
+    def _said_stop(self, text: str, single=False) -> bool:
+        """«Джарвис, стоп». Имя обязательно: «стоп» бывает и в кино. single — пилот водит мышью, хватит и слова."""
+        words = f" {text} "
+        for name in self._wake_words:
+            if (at := words.rfind(f" {name} ")) >= 0:
+                after = words[at + len(name) + 2:].split()
+                words = " ".join(after[after[:1] in (["ну"], ["всё"], ["все"]):][:1])
+                break
+        else:
+            if not single:
+                self._stop_seen = 0
+                return False
+        # Первая догадка Vosk часто меняется со следующим куском: «стоп…» оказывается «поставь».
+        # «Останови» — просьба, только если за ним ничего не последовало («останови музыку»).
+        sure = any(w in halt.WORDS for w in words.split())
+        self._stop_seen = self._stop_seen + 1 if sure or words.strip() == "останови" else 0
+        return self._stop_seen >= (2 if sure else 6)
+
+    def _stop_feed(self, chunk: bytes, single=False) -> bool:
+        """Пока идёт команда, искать в звуке просьбу остановиться. Голос не сверяем: остановить может любой,
+        вреда от этого нет, а «стоп» слишком коротко, чтобы уверенно узнать хозяина."""
+        if self._stop_rec is None or not halt.busy() or (
+                self.is_muted and self.is_muted() and self.barge_allowed is not None and not self.barge_allowed()):
+            if self._stop_fed:
+                self._stop_rec.Reset()
+                self._stop_fed = False
+            return False
+        self._stop_fed = True
+        if self._stop_rec.AcceptWaveform(self._wake_audio(chunk)):
+            text = json.loads(self._stop_rec.Result()).get("text", "")
+        else:
+            text = json.loads(self._stop_rec.PartialResult()).get("partial", "")
+        if not self._said_stop(text, single):
+            return False
+        self._stop_rec.Reset()
+        self._stop_fed, self._stop_seen = False, 0
+        log.info("Услышал «стоп» во время команды")
+        if self.on_stop:
+            self.on_stop()
+        return True
+
+    def watch_stop(self, finished, single=False) -> None:
+        """Слушать, пока команда выполняется: «Джарвис, стоп» её обрывает, «Джарвис» поверх речи — перебивает."""
+        kept = []  # начало новой команды, сказанной поверх ответа: его дочитает wait_for_wake
+        with self._reading():
+            while not finished.is_set():
+                try:
+                    chunk = self._q.get(timeout=.1)
+                except queue.Empty:
+                    continue
+                if self._tap is not None:
+                    continue
+                if self._barge_head is not None:
+                    kept.append(chunk)
+                if self._stop_feed(chunk, single):
+                    self._barge_head = None
+                    self._barge_reset()
+                    kept.clear()
+                    if self.on_barge_resume:
+                        self.on_barge_resume()
+                elif self._barge_head is None and config.BARGE_IN and self.is_muted and self.is_muted():
+                    self._barge_feed(chunk)
+            if self._barge_head is not None:
+                self._pushback.extend(kept)
 
     def _barge_reset(self) -> None:
         self._barge_ring.clear()
@@ -382,33 +506,6 @@ class Listener:
         """Начать слушать команду без слова «Джарвис» (кнопка в приложении)."""
         self._force.set()
 
-    def monitor_pilot(self, finished, pilot):
-        """Во время действий принимает только остановку. Произнесённый текст не исполняется."""
-        with self._reading():
-            self._monitor_pilot(finished, pilot)
-
-    def _monitor_pilot(self, finished, pilot):
-        from vosk import KaldiRecognizer
-
-        words = ("стоп", "отмена", "остановись", "хватит")
-        grammar = json.dumps([*words, "джарвис", *DISTRACTORS, "[unk]"], ensure_ascii=False)
-        rec = KaldiRecognizer(self._model, RATE, grammar)
-        while not finished.is_set():
-            try:
-                chunk = self._q.get(timeout=.1)
-            except queue.Empty:
-                continue
-            if self.is_muted and self.is_muted():
-                rec.Reset()
-                continue
-            if rec.AcceptWaveform(self._wake_audio(chunk)):
-                said = json.loads(rec.Result()).get("text", "")
-            else:
-                said = json.loads(rec.PartialResult()).get("partial", "")
-            if any(word in said.split() for word in words) and pilot.running.is_set():
-                pilot.stop()
-                return
-
     def record_sample(self) -> bytes:
         """Запрос из настроек. Только основной цикл читает поток микрофона."""
         result = queue.Queue(maxsize=1)
@@ -457,6 +554,12 @@ class Listener:
                 return self._record(already_speaking=False, silence_sec=COMMAND_SILENCE_SEC,
                                     max_sec=30, wait_sec=8) or b""
             chunk = self._next()
+            self._stop_feed(chunk)  # команду из окна или Telegram тоже можно остановить голосом
+            if self._tap is not None:  # человек диктует, держа клавиши
+                self._ring.clear()
+                self._rec.Reset()
+                speech_frames = quiet_frames = 0
+                continue
             if self.is_muted and self.is_muted():
                 # Джарвис говорит сам (в том числе пример голоса из приложения) — обычный поиск имени не ведём,
                 # слушаем только перебивание «Джарвис»
@@ -540,6 +643,12 @@ class Listener:
         start = time.monotonic()
         while quiet_frames * CHUNK_SEC < silence_sec and time.monotonic() - start < max_sec:
             chunk = self._next()
+            self._stop_feed(chunk)
+            if self._tap is not None:  # это диктовка, а не ответ Джарвису: забыть начатое и ждать заново
+                frames, speaking, peak = [], False, 0.0
+                waiting_frames = quiet_frames = 0
+                start = time.monotonic()
+                continue
             rms = self._speech_level(chunk)
             self._set_level(rms)
             # Для продолжения слова достаточно более слабого сигнала, чем для начала.

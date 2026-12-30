@@ -105,6 +105,31 @@ def icon(name, color=INK, size=20):
             draw.arc(points((2, 2, 22, 22)), 195, 520, fill=color, width=stroke)
             line(2.5, 3.5, 2.5, 9, 8, 9)
             line(12, 7, 12, 12, 15.5, 14)
+        case "home":
+            line(3, 11, 12, 3, 21, 11)
+            line(5.5, 10, 5.5, 20.5, 18.5, 20.5, 18.5, 10)
+        case "bell":
+            draw.arc(points((5.5, 3, 18.5, 17)), 180, 360, fill=color, width=stroke)
+            line(6.2, 10, 6.2, 14.5, 3.5, 17.5, 20.5, 17.5, 17.8, 14.5, 17.8, 10)
+            line(10, 21, 14, 21)
+        case "spark":
+            line(12, 2, 14.3, 9.7, 22, 12, 14.3, 14.3, 12, 22, 9.7, 14.3, 2, 12, 9.7, 9.7, 12, 2)
+        case "globe":
+            draw.ellipse(points((2, 2, 22, 22)), outline=color, width=stroke)
+            draw.ellipse(points((7.5, 2, 16.5, 22)), outline=color, width=stroke)
+            line(3, 12, 21, 12)
+        case "phone":
+            box(6, 1.5, 18, 22.5, radius=3)
+            line(10.5, 18.8, 13.5, 18.8)
+        case "link":
+            box(1.5, 8, 13, 16, radius=4)
+            box(11, 8, 22.5, 16, radius=4)
+        case "list":
+            for y in (5, 12, 19):
+                draw.ellipse(points((2.2, y-1.4, 5, y+1.4)), fill=color)
+                line(9, y, 21, y)
+        case "stop":
+            draw.rounded_rectangle(points((5, 5, 19, 19)), radius=18, fill=color)
         case _:
             raise ValueError(name)
     return ctk.CTkImage(light_image=image, size=(size, size))

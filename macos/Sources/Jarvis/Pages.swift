@@ -176,10 +176,10 @@ struct SettingsPage: View {
                 }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Подключения").font(.system(size: 18, weight: .semibold))
-                    Button("Свой ИИ, коннекторы и сценарии") { session.bot("hub") }
+                    Button("Настройка по шагам") { session.bot("hub") }
                         .buttonStyle(JarvisButton(.primary, height: 42))
                         .disabled(session.botBusy || !session.ready)
-                    Text("Откроется в браузере. Там можно подключить ИИ по своему ключу, календарь, умный дом и создать свои команды.")
+                    Text("Город, Telegram и что присылать каждый день. Там же свой ИИ, календарь, умный дом и сценарии. Откроется в браузере.")
                         .font(.system(size: 13)).foregroundStyle(Color.muted)
                     Divider()
                     Link("Открыть Chrome Remote Desktop", destination: URL(string: "https://remotedesktop.google.com/access")!)
@@ -187,7 +187,7 @@ struct SettingsPage: View {
                         .font(.system(size: 13)).foregroundStyle(Color.muted)
                     Divider()
                     Link("Создать личного бота в @BotFather", destination: URL(string: "https://t.me/BotFather")!)
-                    Text("Создайте отдельного бота через /newbot. После привязки владелец сможет читать экран и управлять этим Mac.")
+                    Text("Проще подключить по шагам, кнопка выше. После привязки владелец сможет читать экран и управлять этим Mac.")
                         .font(.system(size: 13)).foregroundStyle(Color.muted)
                     SecureField("Токен бота", text: $botToken)
                     HStack {

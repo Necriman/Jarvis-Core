@@ -14,7 +14,9 @@ from datetime import datetime
 
 import common
 import config
+import halt
 import screen_reader
+from news import Rich
 
 log = logging.getLogger("jarvis.offline")
 BIN = config.BASE_DIR / "models" / "ollama" / ("ollama.exe" if sys.platform == "win32" else "ollama")
@@ -32,6 +34,7 @@ def _stream_text(response, on_sentence):
         for line in response:
             if not line.strip():
                 continue
+            halt.check()
             packet = json.loads(line)
             if packet.get("error"):
                 raise RuntimeError("Ollama stream failed")
@@ -215,11 +218,12 @@ def _answer(text, screen, on_sentence=None, history=(), previous=""):
         message = {"role": "user", "content": text[detailed.end():] if detailed else text}
         if screen:
             try:
-                image, words = screen_reader.capture(text)
+                image, words = screen_reader.capture(text, 1400 if screen == "solve" else 960)
             except Exception as exc:
                 log.warning("Нет кадра экрана (%s)", type(exc).__name__)
                 return "Не удалось получить изображение. Проверьте номер монитора и доступность рабочего стола."
-            message = screen_reader.visual_message(text, image, words, previous)
+            message = (screen_reader.solve_message(text, image, words) if screen == "solve" else
+                       screen_reader.visual_message(text, image, words, previous))
         now, compose = datetime.now(), not screen and writing(text)
         system = ("Ты Джарвис, вежливый помощник. Ответь по-русски кратко, точно и без разметки, на «вы». "
                   + (f"Сегодня {common.day_name(now)} {now.year} года, {now:%H:%M}. " if _TIMELY.search(text) else "") +
@@ -240,13 +244,16 @@ def _answer(text, screen, on_sentence=None, history=(), previous=""):
                    "options": {"temperature": 0, "num_ctx": 4096,
                                "num_predict": 1200 if detailed else 500 if compose else 140 if on_sentence else 320},
                    "messages": [{"role": "system", "content": system}, *history, message]}
+        if screen == "solve":
+            payload["format"] = screen_reader.SOLVE_FORMAT
+            payload["options"]["num_predict"] = 900
         start=time.monotonic()
         result = _api("chat", payload, timeout=90 if detailed else (35 if screen or compose else 15), on_sentence=on_sentence)["message"]["content"].strip()
         if not result and detailed:  # рассуждения съели весь ответ
             payload.update(think=False, options={**payload["options"], "num_predict": 500})
             result = _api("chat", payload, timeout=20, on_sentence=on_sentence)["message"]["content"].strip()
         log.info("Ollama %s, %s, ответ за %.2f с", model, "экран" if screen else "текст", time.monotonic()-start)
-        return result or None
+        return (screen_reader.solved(result) if screen == "solve" else result) or None
     except Exception as exc:
         # Не записывать запрос, изображение и текст ответа сервера в журнал.
         reason = next((tag for tag in ("CUDA error", "out of memory", "llama-server", "timeout")
@@ -403,7 +410,9 @@ class Dialog:
                 opts["previous"] = previous
         elif past:
             opts["history"] = past
-        response = answer(prompt, screen=bool(visual), **opts)
+        if visual == "solve":  # ответ целиком на панель, вслух только первая строка
+            opts, on_sentence = {}, None
+        response = answer(prompt, screen=visual if visual == "solve" else bool(visual), **opts)
         # при потоке уже произнесённое не вернуть — тогда решает только проверка первого предложения
         refused = gate_state["blocked"] if on_sentence else bool(response and gives_up(response[:160]))
         if response and not visual and not explicit and refused:
@@ -413,6 +422,9 @@ class Dialog:
         if response:
             if visual:
                 self.views[channel] = (time.monotonic(), response[:360])
+                if visual == "solve":
+                    response = screen_reader.tidy(response)
+                    return Rich(response, spoken=screen_reader.aloud(response))
             else:
                 self.views.pop(channel,None)
                 turns = [{"role":"user","content":prompt[:600]},{"role":"assistant","content":response[:700]}]

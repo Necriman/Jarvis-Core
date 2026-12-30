@@ -85,6 +85,36 @@ class Pairing(unittest.TestCase):
         self.assertEqual(self.bot.session.offset, 213)
         self.vault.assert_not_called()
 
+    def test_simple_pairing(self):
+        """Ответ @BotFather вставляют целиком, код уходит по ссылке, а после привязки бот сам предлагает рассылки."""
+        key, sent = "123456789:" + "A" * 35, []
+
+        def telegram(token, method, **fields):
+            self.assertEqual(token, key)
+            sent.append((method, fields))
+            return {"is_bot": True, "username": "my_bot"} if method == "getMe" else []
+
+        with patch.object(bot, "request", side_effect=telegram), patch.object(bot.threading, "Thread"), patch.object(bot_vault, "vault"):
+            b = bot.Bot(Mock())
+            state = b.manage("connect", f"Done! Use this token to access the HTTP API:\n{key}\nKeep your token secure")
+            code = b.session.code
+            self.assertEqual(state["link"], f"https://t.me/my_bot?start={code}")
+            b._handle(b.session, {"date": time.time(), "text": f"/start {code}", "chat": {"id": 7, "type": "private"}, "from": {"id": 7}})
+            self.assertNotIn("link", b.manage("status"))
+            welcome = next(f for m, f in sent if m == "sendMessage")
+            self.assertIn(["Присылай новости каждый день в 9"], welcome["reply_markup"]["keyboard"])
+            self.assertEqual(sent[-1][0], "setMyCommands")
+            b._handle(b.session, {"date": time.time(), "text": "Готово", "chat": {"id": 7, "type": "private"}, "from": {"id": 7}})
+            self.assertEqual(sent[-1][1]["reply_markup"], bot.PANEL)
+
+    def test_setup_buttons_are_understood(self):
+        import watch
+
+        with patch.object(watch, "load", return_value=[]), patch.object(watch, "add", side_effect=lambda **i: i) as add:
+            for row in bot.SETUP["keyboard"][:4]:
+                self.assertIn("Готово", watch.Watch().handle("telegram:7", row[0]), row)
+            self.assertEqual([c.kwargs["what"] for c in add.call_args_list], [["brief"], ["news:"], ["rates"], ["rain"]])
+
     def test_invalid_token_no_network(self):
         self.bot.manage("connect", "https://bad.example")
         self.api.assert_not_called()

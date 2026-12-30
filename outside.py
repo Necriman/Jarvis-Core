@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 
 import common
 import config
+import halt
 
 JOURNAL = config.BASE_DIR / "journal.json"
 KEEP = 300
@@ -83,7 +84,15 @@ def summary() -> str:
     return f"За сутки: {where}. Что именно, видно в журнале на странице подключений."
 
 
-def request(url: str, *, kind: str, text: str, body=None, headers=None, timeout: float = 20, limit: int = 2_000_000,
+def request(url: str, **options) -> tuple[int, dict, bytes]:
+    """Чтение по «Джарвис, стоп» бросаем сразу. Отправку доводим до конца: наполовину её не отменить."""
+    if options.get("body") is None and not options.get("method"):
+        return halt.wait(_request, url, **options)
+    halt.check()
+    return _request(url, **options)
+
+
+def _request(url: str, *, kind: str, text: str, body=None, headers=None, timeout: float = 20, limit: int = 2_000_000,
             follow: bool = False, method: str = "") -> tuple[int, dict, bytes]:
     """(код, заголовки, тело). follow — для календарей: их адреса иногда переезжают, а отдельного ключа в запросе нет."""
     data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None

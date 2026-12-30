@@ -95,7 +95,7 @@ class WeatherTests(Base):
 
     def test_money(self):
         facts.save(city=CITY)
-        self.assertEqual(self.facts.handle("app", "курс доллара", NOW), "1 доллар — примерно 12\u00a0000 сумов.")
+        self.assertEqual(self.facts.handle("app", "курс доллара", NOW), "Примерный курс: доллар 12\u00a0000 сумов.")
         self.assertEqual(self.facts.handle("app", "100 долларов в рублях", NOW), "100 долларов — примерно 9000 рублей.")
 
     def test_can_be_switched_off(self):

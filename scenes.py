@@ -10,6 +10,7 @@ from datetime import datetime
 
 import common
 import config
+import halt
 import local_actions
 import quick
 
@@ -111,8 +112,9 @@ def run(scene: dict, do) -> str:
     """do(шаг) → ответ. Ошибка одного шага не мешает остальным, но мы о ней скажем."""
     said, failed = [], []
     for step in scene["steps"]:
+        halt.check()  # «Джарвис, стоп» посреди сценария
         if m := WAIT.fullmatch(step):
-            time.sleep(min(60, int(m[1])))
+            halt.sleep(min(60, int(m[1])))
         elif m := SAY.fullmatch(step):
             said.append(m[1].strip())
         else:

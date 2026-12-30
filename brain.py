@@ -7,6 +7,7 @@ import time
 import daily
 import desktop_link
 import facts
+import halt
 import hub
 import languages
 import local_actions
@@ -62,6 +63,21 @@ class Brain:
             self.daily.cancel(channel)
 
     def ask(self, channel: str, text: str, on_sentence=None) -> str:
+        if halt.asked(text) and halt.busy() and not self.pilot.running.is_set():
+            halt.stop()
+            return halt.DONE
+        with halt.command() as outer:
+            try:
+                return self._reply(channel, text, on_sentence)
+            except halt.Stopped:
+                if not outer:
+                    raise
+                log.info("Команда остановлена")
+                self.links.cancel(channel)
+                self.hub.cancel(channel)
+                return halt.DONE
+
+    def _reply(self, channel: str, text: str, on_sentence) -> str:
         if (direct := self.links.route(channel, text, self)) is not None:
             self._last_reply[channel] = direct
             return direct
@@ -80,10 +96,12 @@ class Brain:
         if (reply := self.links.route(channel, text, self)) is None:
             reply = self.hub.connectors.handle(channel, text)
         if reply is None:
+            reply = self.hub.own(channel, text)
+        if reply is None:
             reply = self._ask(channel, languages.to_russian(text), None)
         if reply.rstrip().endswith("?"):  # спрашивать некого, вопрос не должен ждать чужого «да»
             self.links.cancel(channel)
-            self.hub.connectors.cancel(channel)
+            self.hub.cancel(channel)
             with self._lock:
                 self.daily.cancel(channel)
         return reply
@@ -142,7 +160,7 @@ class Brain:
         command = offline.needs_tools(text) and not (screen or local_only)
         # Экран всегда разбирает только Qwen: снимок не уходит с компьютера
         chat = not command and not screen and not local_only
-        if chat and own_ai.always() and (own := own_ai.ask(channel, text)):
+        if chat and own_ai.always() and (own := halt.wait(own_ai.ask, channel, text)):
             return own
         if chat and not own_ai.ready() and (why := facts.risky(text)):
             return self._offer(channel, text, why)
@@ -152,19 +170,19 @@ class Brain:
             return found
         if command and (done := local_actions.perform(text)):
             return done
-        if factual and own_ai.ready() and (own := own_ai.ask(channel, text)):
+        if factual and own_ai.ready() and (own := halt.wait(own_ai.ask, channel, text)):
             return own
         if factual and not command:  # на вопрос о фактах маленькая модель без источника выдумывает
             return self._offer(channel, text, "Википедия просит подождать минуту." if facts.resting() else "Точного ответа у меня нет.")
-        answer = self.local.respond(channel, text, on_sentence, allow_chat=True)
+        answer = halt.wait(self.local.respond, channel, text, on_sentence, allow_chat=True)
         if answer is None and command and not re.search(r"[а-яё]", text, re.I):
-            answer = offline.answer(text)  # вопрос на английском или узбекском
+            answer = halt.wait(offline.answer, text)  # вопрос на английском или узбекском
         if answer is not None:
             return answer
         if chat and self.local.refused and (done := local_actions.perform(text)):
             return done  # «мне нужен калькулятор»: по словам — разговор, по смыслу — просьба
         if (chat or command) and own_ai.ready():
-            return own_ai.ask(channel, text) or f"Qwen не справилась, а свой ИИ не помог. {own_ai.problem}"
+            return halt.wait(own_ai.ask, channel, text) or f"Qwen не справилась, а свой ИИ не помог. {own_ai.problem}"
         if command:
             return "Эту команду я пока не выполняю. Скажите «что ты умеешь» или включите пилот для управления экраном."
         if self.local.refused:

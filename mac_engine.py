@@ -242,7 +242,9 @@ def main():
         return in_turn(lambda: scenes.run(scene, lambda step: assistant.step("app", step)))
 
     hub_page.BOT, hub_page.RUN = bot, run_scene
-    hub.start(run_scene, lambda text: snapshot("alarm", text))
+    if os.getenv("JARVIS_SKIP_BOT_RESTORE") != "1":  # при сборке проверяющий скрипт браузер не открывает
+        threading.Timer(4, hub_page.first_time).start()
+    hub.start(run_scene, lambda text: snapshot("alarm", text), bot.push)
     for line in sys.stdin:
         try:
             message = json.loads(line)

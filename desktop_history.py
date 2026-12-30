@@ -1,6 +1,7 @@
 """Selectable desktop conversation, with in-place search and Markdown export."""
 
 from pathlib import Path
+import sys
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox
 
@@ -15,6 +16,9 @@ class HistoryView(ctk.CTkFrame):
     def __init__(self, parent):
         super().__init__(parent, fg_color="transparent")
         self._entries = []
+        self._pending_text = []
+        self._write_job = None
+        self._scroll_job = None
         self._follow = True
         self._follow_job = None
         self._search_job = None
@@ -31,6 +35,27 @@ class HistoryView(ctk.CTkFrame):
         self._build_transcript()
         self._build_empty_state()
         self._query_trace = self._query.trace_add("write", self._schedule_search)
+        self._font_job = None
+        if sys.platform == "win32" and tk.TkVersion == 8.6:
+            self._font_job = self.after(1500, self._defer_font, None)
+
+    def _defer_font(self, families):
+        self._font_job = self.after_idle(self._prepare_fonts, families)
+
+    def _prepare_fonts(self, families):
+        # On Windows, Tk 8.6 searches every family synchronously on the first emoji.
+        # Spread this one-time work over idle turns, well after the window has opened.
+        self._font_job = None
+        if families is None:
+            families = iter(dict.fromkeys(tkfont.families(self)))
+        family = next(families, None)
+        if family is None:
+            return
+        try:
+            self.tk.call("font", "actual", (family, -16), "-family")
+        except tk.TclError:
+            pass
+        self._font_job = self.after(40, self._defer_font, families)
 
     def _build_toolbar(self):
         toolbar = ctk.CTkFrame(self, fg_color=SURFACE)
@@ -96,7 +121,11 @@ class HistoryView(ctk.CTkFrame):
         self.text.tag_configure("role_jarvis", foreground=ACCENT, font=self._role_font)
         self.text.tag_configure("role_notice", foreground="#F5BE87", font=self._role_font)
         self.text.tag_configure("meta", foreground=MUTED, font=self._meta_font)
+        self.text.tag_configure("meta_user", foreground=MUTED, font=self._meta_font)
         self.text.tag_configure("message_user", foreground=SECONDARY)
+        # Ваши реплики лежат на светлой полосе: видно, где кончается ответ и начинается новый вопрос.
+        for tag in ("role_user", "meta_user", "message_user"):
+            self.text.tag_configure(tag, background=FIELD, lmargincolor=FIELD, rmargincolor=FIELD)
         self.text.tag_configure("match", foreground="#BBDFFF", underline=True)
         self.text.tag_configure("active_match", foreground="#FFE0A5", underline=True)
         self.text.tag_raise("sel")
@@ -123,10 +152,11 @@ class HistoryView(ctk.CTkFrame):
         self._role_font.configure(size=-round(14 * scale))
         self._meta_font.configure(size=-round(12 * scale))
         self.text.configure(padx=round(2 * scale), pady=round(6 * scale), spacing2=round(3 * scale))
+        side = round(16 * scale)
         for tag in ("role_user", "role_jarvis", "role_notice"):
-            self.text.tag_configure(tag, spacing1=round(12 * scale))
+            self.text.tag_configure(tag, spacing1=round(12 * scale), lmargin1=side)
         for tag in ("message", "message_user"):
-            self.text.tag_configure(tag, spacing1=round(5 * scale), spacing3=round(11 * scale))
+            self.text.tag_configure(tag, spacing1=round(5 * scale), spacing3=round(13 * scale), lmargin1=side, lmargin2=side, rmargin=side)
 
     def append_message(self, who, label, channel, timestamp, text, *, pin=False):
         metadata = " · ".join(part for part in (channel, timestamp) if part)
@@ -143,24 +173,47 @@ class HistoryView(ctk.CTkFrame):
         self._entries.append((label, metadata, text))
         if pin:
             self._follow = True
-        self._schedule_follow()
-        self.text.configure(state="normal")
-        self.text.insert("end", label, (f"role_{role}",))
-        self.text.insert("end", f"    {metadata}\n" if metadata else "\n", ("meta",))
-        self.text.insert("end", f"{text}\n", ("message_user" if role == "user" else "message",))
-        self.text.configure(state="disabled")
+        # A reconnect can deliver the whole session in one batch. Update Tk once per batch.
+        self._pending_text.extend((
+            label, (f"role_{role}",),
+            f"    {metadata}\n" if metadata else "\n", ("meta_user" if role == "user" else "meta",),
+            f"{text}\n", ("message_user" if role == "user" else "message",),
+        ))
+        if self._write_job is None:
+            self._write_job = self.after_idle(self._flush_text)
         if self._search_open:
             self._schedule_search()
+
+    def _flush_text(self):
+        self._write_job = None
+        self.text.configure(state="normal")
+        try:
+            self.text.insert("end", *self._pending_text)
+            self._pending_text.clear()
+        finally:
+            self.text.configure(state="disabled")
+        self._schedule_follow()
 
     def _update_scrollbar(self, first, last):
         at_end = float(last) >= 0.999
         if self._follow_job is None and self.text.winfo_ismapped():
             self._follow = at_end
-        if float(first) > 0 or not at_end:
-            self._scrollbar.set(first, last)
-            if not self._scrollbar.winfo_manager():
+        # CTkScrollbar.set flushes the entire Tk idle queue. Let wrapping and scrolling
+        # settle before drawing it, instead of recursively redrawing from yscrollcommand.
+        self._scroll_range = float(first), float(last)
+        if self._scroll_job is None:
+            self._scroll_job = self.after(16, self._paint_scrollbar)
+
+    def _paint_scrollbar(self):
+        self._scroll_job = None
+        first, last = self._scroll_range
+        shown = self._scrollbar.winfo_manager()
+        if first > 0 or last < .999:
+            if not shown:
                 self._scrollbar.pack(fill="y", expand=True, pady=6)
-        else:
+            if self._scrollbar.get() != (first, last):
+                self._scrollbar.set(first, last)
+        elif shown:
             self._scrollbar.pack_forget()
 
     def _schedule_follow(self, _event=None):
@@ -169,9 +222,9 @@ class HistoryView(ctk.CTkFrame):
 
     def _go_to_end(self):
         if self._follow and self.text.winfo_ismapped():
-            # Flush pending word wrap before moving to the measured bottom.
-            self.text.count("1.0", "end", "update", "ypixels")
-            self.text.yview_moveto(1)
+            # Anchor the last line directly. Measuring every wrapped line here stalls
+            # Tk on long transcripts and on each resize.
+            self.text.yview("end")
         self._follow_job = None
 
     def open_search(self, _event=None):
@@ -196,14 +249,23 @@ class HistoryView(ctk.CTkFrame):
             focus.focus_set()
         return True
 
-    def _schedule_search(self, *_args):
-        if self._search_open and self._search_job is None:
+    def _schedule_search(self, *trace):
+        if not self._search_open:
+            return
+        if trace:
+            if self._search_job is not None:
+                self.after_cancel(self._search_job)
+            self._search_job = self.after(75, self._collect_matches)
+        elif self._search_job is None:
             self._search_job = self.after_idle(self._collect_matches)
 
     def _collect_matches(self):
         if self._search_job is not None:
             self.after_cancel(self._search_job)
             self._search_job = None
+        if self._write_job is not None:
+            self.after_cancel(self._write_job)
+            self._flush_text()
         query = self._query.get()
         changed = query != self._last_query
         previous = 0 if changed else max(0, self._active_match)
@@ -211,11 +273,21 @@ class HistoryView(ctk.CTkFrame):
         self.text.tag_remove("match", "1.0", "end")
         self._matches.clear()
         if query.strip():
-            cursor = "1.0"
-            while start := self.text.search(query, cursor, "end-1c", exact=True, nocase=True):
-                cursor = self.text.index(f"{start} + {len(query)} chars")
-                self._matches.append((start, cursor))
-                self.text.tag_add("match", start, cursor)
+            # Tk's native search can return every non-overlapping match in one pass.
+            found = self.text.tk.call(self.text._w, "search", "-all", "-exact", "-nocase",
+                                      "--", query, "1.0", "end-1c")
+            length = len(query)
+            ranges = []
+            for pos in self.text.tk.splitlist(found):
+                start = str(pos)
+                end = f"{start}+{length}c"
+                self._matches.append((start, end))
+                ranges.extend((start, end))
+                if len(ranges) == 1024:
+                    self.text.tag_add("match", *ranges)
+                    ranges.clear()
+            if ranges:
+                self.text.tag_add("match", *ranges)
         self._active_match = min(previous, len(self._matches) - 1)
         self._highlight_match(reveal=changed)
 
@@ -259,7 +331,7 @@ class HistoryView(ctk.CTkFrame):
 
     def destroy(self):
         self._query.trace_remove("write", self._query_trace)
-        for job in (self._follow_job, self._search_job):
+        for job in (self._font_job, self._write_job, self._scroll_job, self._follow_job, self._search_job):
             if job is not None:
                 self.after_cancel(job)
         super().destroy()

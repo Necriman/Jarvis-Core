@@ -242,18 +242,22 @@ class PilotTests(unittest.TestCase):
         self.api.assert_not_called()
 
     def test_voice_stop_during_work(self):
+        import halt
         import listener
         import queue
         m = listener.Listener.__new__(listener.Listener)
-        m._model, m._q, m.is_muted = None, queue.Queue(), None
-        m._q.put(b"audio")
+        m._q, m._wake_words = queue.Queue(), ["джарвис"]
+        for _ in range(3):
+            m._q.put(b"audio")
         m._wake_audio = lambda audio: audio
         self.p.running.set()
         rec = Mock()
         rec.AcceptWaveform.return_value = False
-        rec.PartialResult.return_value = json.dumps({"partial":"джарвис стоп"})
-        with patch("vosk.KaldiRecognizer",return_value=rec):
-            m.monitor_pilot(threading.Event(), self.p)
+        rec.PartialResult.return_value = json.dumps({"partial":"стоп"})  # пилот водит мышью: имя не нужно
+        m._stop_rec, m._barge_reset, finished = rec, Mock(), threading.Event()
+        m.on_stop = lambda: (self.p.stop(), finished.set())
+        with halt.command():
+            m.watch_stop(finished, True)
         self.assertTrue(self.p.abort.is_set())
 
 

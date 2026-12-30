@@ -407,6 +407,7 @@ class TextToSpeech:
         self._lock = threading.Lock()
         self._selection_lock = threading.Lock()
         self.speaking = False
+        self._hushed = False  # «стоп»: оборвать только эту фразу
         self.barged = threading.Event()  # хозяин перебил — молчим до следующей команды
         self.current_text = ""  # что сейчас произносится (защита от срабатывания на собственное «Джарвис»)
         self._spoke_at = 0.0  # когда закончил говорить (эхо в комнате затихает не сразу)
@@ -416,7 +417,7 @@ class TextToSpeech:
         self._prepared: dict[tuple[str, str], tuple[np.ndarray, int]] = {}
         self._prepare_default = (f"Секунду, {config.USER_TITLE}.",
                                  f"Принял, {config.USER_TITLE}.",
-                                 f"Хорошо, {config.USER_TITLE}.", "Слушаю.")
+                                 f"Хорошо, {config.USER_TITLE}.", "Слушаю.", "Остановил.")
         available = self.available_ids()
         wanted = _load_settings().get("voice") or config.VOICE
         candidates = [v for v in dict.fromkeys((wanted, *_VOICE_FALLBACKS)) if v in available]
@@ -563,6 +564,10 @@ class TextToSpeech:
         Звук прерывает сам поток озвучки (он проверяет флаг каждые 50 мс)."""
         self.barged.set()
 
+    def hush(self) -> None:
+        """Оборвать фразу, которая звучит сейчас. Следующие произносятся как обычно."""
+        self._hushed = self.speaking
+
     def resume(self) -> None:
         self.barged.clear()
 
@@ -577,6 +582,7 @@ class TextToSpeech:
             if self.barged.is_set():
                 return
             self.current_text = text
+            self._hushed = False
             self.speaking = True
             try:
                 try:
@@ -597,7 +603,7 @@ class TextToSpeech:
                         with common.SOUND, sd.OutputStream(samplerate=rate, channels=1, dtype="float32",
                                                            latency="low") as stream:
                             for start in range(0, len(data), block):
-                                if self.barged.is_set():
+                                if self.barged.is_set() or self._hushed:
                                     break
                                 stream.write(data[start:start + block])
                     return
